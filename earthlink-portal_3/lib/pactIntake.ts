@@ -4,11 +4,14 @@
 // is switched on), read on the phone when the server can't, checked against
 // the jobs already here (one PO is one job), priced from the list, filed
 // with its PDF. Nothing here touches the screen; each tab says what happened.
+// A partner PO that was read also gets its maintenance work order typed up
+// from it and kept on the job (lib/workOrderAuto); our own letters don't.
 import { sb } from "./supabase";
 import { prettyDate } from "./docs";
 import { findDupe, DUPE_COLS } from "./po";
 import { parsePactPoText, type PactPoFields, type PoItem } from "./parsePactPo";
 import { linesFromPoRead, type JobLine, type PriceItem } from "./priceBook";
+import type { WoJob, WoMade } from "./workOrderAuto";
 
 // Invoice numbers count up: 569, 570, 571… — the highest plain number wins,
 // so old "8300-1"-style numbers never skew the sequence. The portal's run
@@ -63,9 +66,23 @@ type DupeRow = { id: string; po_number?: string; job_number?: string; address?: 
 export type IntakeJob = { id: string; po_number?: string; job_number?: string; start_date?: string | null; [k: string]: unknown };
 export type IntakeOutcome =
   | { kind: "release" }                                                                          // a NYCHA blanket release — the Releases tab's
-  | { kind: "dupe"; id: string; po: string; canceled: boolean; moved: boolean; movedTo?: string; grew: boolean } // already a job — nothing new made
-  | { kind: "made"; id: string; job: IntakeJob; po: string; unreadable: boolean; isDocx: boolean; readBy: "claude" | "rules"; readNote: string; how: string; flags: string[]; accessDate?: string; attachError?: string }
+  | { kind: "dupe"; id: string; po: string; canceled: boolean; moved: boolean; movedTo?: string; grew: boolean; workOrder?: WoMade } // already a job — nothing new made
+  | { kind: "made"; id: string; job: IntakeJob; po: string; unreadable: boolean; isDocx: boolean; readBy: "claude" | "rules"; readNote: string; how: string; flags: string[]; accessDate?: string; attachError?: string; workOrder?: WoMade }
   | { kind: "error"; message: string };
+
+// The partner's work order for the job, typed up from the job the PO made and
+// kept on it next to the PO. Fetched only now, so the tabs that take POs in
+// don't carry it (or the PDF maker under it) on their first load. It never
+// stands in the way: whatever goes wrong with it, the job is made or found
+// exactly as it would be without it, and the tab only says no work order was
+// made. A job found by its id is read with the crew's columns, never the money.
+async function workOrderFor(job: WoJob | string, onlyIfNone: boolean): Promise<WoMade> {
+  try {
+    const { makeWorkOrderForJob, readWoJob } = await import("./workOrderAuto");
+    const row = typeof job === "string" ? (await readWoJob(job)).job : job;
+    return row ? await makeWorkOrderForJob(row, { onlyIfNone }) : "failed";
+  } catch { return "failed"; }
+}
 
 const blankFields = (): PactPoFields => ({ po: "", poDate: "", desc: "", scope: "", partner: "", address: "", billBlock: "", contact: "", punit: "", amount: 0, rows: [], rowsAddUp: true, readable: false });
 
@@ -211,7 +228,11 @@ export async function intakePoFile(file: File, priceBook: () => Promise<PriceIte
       // lose their TEXTED mark — the calendar shows who needs the new day
       await sb().from("pact_jobs").update({ start_date: f.accessDate, notes: `${(dupe.notes || "").trim()}${(dupe.notes || "").trim() ? "\n" : ""}${line}` }).eq("id", dupe.id);
     }
-    return { kind: "dupe", id: dupe.id, po: f.po, canceled: !!dupe.canceled, moved, ...(moved ? { movedTo: f.accessDate } : {}), grew };
+    // an old PO uploaded again gets its work order once, when the job has none
+    // yet (read fresh, after the changes above). A canceled job gets nothing
+    // new, and our own letter isn't a partner's PO
+    const workOrder = !dupe.canceled && !isDocx ? await workOrderFor(dupe.id, true) : undefined;
+    return { kind: "dupe", id: dupe.id, po: f.po, canceled: !!dupe.canceled, moved, ...(moved ? { movedTo: f.accessDate } : {}), grew, ...(workOrder ? { workOrder } : {}) };
   }
   // a "NOT APPROVED" stamp is normal — the partner approves after the
   // work is done — so only real reading calls are flagged
@@ -239,7 +260,11 @@ export async function intakePoFile(file: File, priceBook: () => Promise<PriceIte
   const { error: ue } = await sb().storage.from("docs").upload(path, file, { upsert: true });
   if (!ue) await sb().from("pact_jobs").update({ attachments: [{ name: file.name, path }] }).eq("id", made.id);
   const attachError = ue ? (/bucket/i.test(ue.message) ? "storage not set up: run supabase/upgrade_invoices_aging_docs.sql" : ue.message.slice(0, 80)) : undefined;
-  return { kind: "made", id: made.id, job: made, po: f.po, unreadable, isDocx, readBy, readNote, how, flags, ...(f.accessDate ? { accessDate: f.accessDate } : {}), ...(attachError ? { attachError } : {}) };
+  // the work order, made only now that the PO's own place on the list is
+  // written (that write sets the list, so anything added before it would be
+  // lost). A PDF nothing could be read from has nothing to put on one
+  const workOrder = !isDocx && !unreadable ? await workOrderFor(made as unknown as WoJob, false) : undefined;
+  return { kind: "made", id: made.id, job: made, po: f.po, unreadable, isDocx, readBy, readNote, how, flags, ...(f.accessDate ? { accessDate: f.accessDate } : {}), ...(attachError ? { attachError } : {}), ...(workOrder ? { workOrder } : {}) };
 }
 
 // a job typed in by hand — from the Billing tab (partner, description, an

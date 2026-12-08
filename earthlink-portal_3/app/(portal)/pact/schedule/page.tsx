@@ -402,13 +402,15 @@ export default function PactCalendar() {
       await load();
       const label = out.po ? `PO ${out.po}` : "That PO";
       const tail = [out.kind === "made" && out.attachError ? `(the PDF didn't attach: ${plain(out.attachError)})` : "", bookNote.current].filter(Boolean).map((t) => ` · ${t}`).join("");
+      // the work order the intake made from the PO and kept on the job
+      const woMade = out.workOrder === "kept" ? " · work order made" : "";
       if (out.kind === "dupe") {
         // a canceled job is off this calendar: nothing to jump to
         if (out.canceled) { flash(`${label} is already here, but canceled. Nothing new was created. Restore it on the Billing tab (⋯ → Restore) to use it again.`); return; }
         const j = jobsRef.current.find((x) => x.id === out.id);
         const day = out.moved ? out.movedTo : j?.start_date;
         if (day) goTo(day);
-        flash(out.moved ? `${label} is already here. The new PO moves it to ${prettyDate(out.movedTo!)}` : `${label} is already here${day ? `, on ${prettyDate(day)}` : " with no day yet"}; nothing new was created`);
+        flash(`${out.moved ? `${label} is already here. The new PO moves it to ${prettyDate(out.movedTo!)}` : `${label} is already here${day ? `, on ${prettyDate(day)}` : " with no day yet"}; nothing new was created`}${woMade}`);
         return;
       }
       if (out.unreadable) {
@@ -417,11 +419,11 @@ export default function PactCalendar() {
         return;
       }
       const who = out.isDocx ? "our letter" : out.readBy === "claude" ? "read by Claude" : `⚠ read by the portal's own reader${out.readNote ? ` (${out.readNote})` : ""}`;
-      if (out.accessDate) { goTo(out.accessDate); flash(`${label} · ${who} · on the calendar for ${prettyDate(out.accessDate)}. Now pick who's going${tail}`); }
+      if (out.accessDate) { goTo(out.accessDate); flash(`${label} · ${who} · on the calendar for ${prettyDate(out.accessDate)}. Now pick who's going${woMade}${tail}`); }
       else {
         // no day on the PO: it is first in the "+ Put a job on…" box, one tap from a day
         setAddQ(out.po || "");
-        flash(`${label} · ${who} · no date on the PO. It's in the "+ Put a job on…" box below, tap it to put it on ${prettyDate(selected)}${tail}`);
+        flash(`${label} · ${who} · no date on the PO. It's in the "+ Put a job on…" box below, tap it to put it on ${prettyDate(selected)}${woMade}${tail}`);
       }
     } catch (err) {
       flash(`Couldn't read that PO. Try again (${err instanceof Error ? plain(err.message.slice(0, 80)) : "unknown error"})`);

@@ -2,6 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { matches } from "@/lib/search";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 // pdf-lib is heavy — loaded only when a package PDF is actually built
 import { sb } from "@/lib/supabase";
 import { goneFromTexted } from "@/lib/textedGone";
@@ -57,6 +58,7 @@ interface Job {
 const BLANK = { partner: "", development: "", job_number: "", description: "", amount: "" };
 
 export default function Pact() {
+  const router = useRouter();
   const [jobs, setJobs] = useState<Job[]>([]);
   const [org, setOrg] = useState<Org | null>(null);
   // Admin 1 (admin) sees everything. Admin 2 (office) works the field side —
@@ -1008,13 +1010,15 @@ export default function Pact() {
       if (out.kind === "error") { flash(/nothing was created/i.test(out.message) ? out.message : upgradeHint(out.message)); return; }
       await load();
       setOpenId(out.id); showDetailsFor(out.id);
+      // the work order the intake made from the PO and kept on the job, said last
+      const woMade = (m: string) => (out.workOrder === "kept" ? `${m.replace(/\.$/, "")} · work order made` : m);
       if (out.kind === "dupe") {
         const label = out.po ? `PO ${out.po}` : "That proposal";
-        flash(out.moved
+        flash(woMade(out.moved
           ? `${label} is already here. The new PO moves it to ${prettyDate(out.movedTo!)}.`
           : out.grew
             ? `${label} is already here. Picked up the PO's full wording (tap Price from list to refresh the lines).`
-            : `${label} is already here${out.canceled ? " (canceled)" : ""}. Opened it, nothing new was created.`);
+            : `${label} is already here${out.canceled ? " (canceled)" : ""}. Opened it, nothing new was created.`));
         return;
       }
       // the finished job, with the lines the price list filled in — and if
@@ -1023,13 +1027,13 @@ export default function Pact() {
       const ready = (fresh as Job | null)?.id ? (fresh as Job) : (out.job as unknown as Job);
       if (!out.unreadable) setOneShot({ id: ready.id, job: ready, note: out.po ? `PO ${out.po}` : "PO read" });
       // one line: what came in, how it was read, and the day it landed on (the card above says what to check)
-      flash(out.attachError
+      flash(woMade(out.attachError
         ? "PO created, but the PDF didn't attach. Open the job, then ⋯ → Documents to add it."
         : out.unreadable
           ? out.isDocx
             ? "File attached, but the proposal couldn't be read. Type the partner, address and description below."
             : `PDF attached, but no text could be read (scanned copy?${out.how ? ` · ${out.how}` : ""}). Type the partner, address and description below.`
-          : `PO ${out.po || "imported"}${out.isDocx ? " (our letter)" : out.readBy === "claude" ? " read by Claude" : ` ⚠ read by the rules${out.readNote ? ` (${out.readNote})` : ""}`} · ${out.accessDate ? `on the Schedule for ${prettyDate(out.accessDate)}` : "no date on the PO"}${out.flags.length ? ` · ⚠ ${out.flags[0]}` : ""}`);
+          : `PO ${out.po || "imported"}${out.isDocx ? " (our letter)" : out.readBy === "claude" ? " read by Claude" : ` ⚠ read by the rules${out.readNote ? ` (${out.readNote})` : ""}`} · ${out.accessDate ? `on the Schedule for ${prettyDate(out.accessDate)}` : "no date on the PO"}${out.flags.length ? ` · ⚠ ${out.flags[0]}` : ""}`));
     } catch (err) {
       setBusy(false);
       console.warn(err);
@@ -1737,6 +1741,8 @@ export default function Pact() {
                 <RowActions items={[
                   { label: "Documents", glyph: "📎", onSelect: () => setAttachJob(j) },
                   { label: "Open on Schedule", glyph: "📅", href: `/pact/schedule?job=${j.id}` },
+                  // the partner's maintenance work order, filled in from this job on the Work Order tab (no prices on it)
+                  { label: "Work order", glyph: "📄", hidden: !canEdit || !!j.canceled, onSelect: () => router.push(`/pact/work-order?job=${j.id}`) },
                   { label: "Restore", glyph: "↺", hidden: !canEdit || !j.canceled, onSelect: () => patch(j, { canceled: false }) },
                   // deleteJob asks its own window.confirm — no second prompt here
                   { label: "Delete PO…", hidden: !canEdit, destructive: true, onSelect: () => deleteJob(j) },

@@ -17,11 +17,11 @@ type Group = { key: "nycha" | "pact"; label: string; items: [string, string, str
 // specific route comes before the one above it.
 const TITLES: [string, string][] = [
   ["/home", "Home"], ["/releases", "Releases"], ["/items", "Price Book"], ["/proposals", "Proposals"], ["/package", "Invoice Package"],
-  ["/pact/schedule", "PACT Schedule"], ["/pact", "PACT Billing"], ["/schedule", "Schedule"],
+  ["/pact/schedule", "PACT Schedule"], ["/pact/work-order", "Work Order"], ["/pact", "PACT Billing"], ["/schedule", "Schedule"],
   ["/payroll/certified", "Certified payroll"], ["/payroll", "Payroll"], ["/settings", "Settings"], ["/admin", "Settings"], ["/help", "Help"],
 ];
 // the nav's order, left to right: a page further right slides in from the right, one further left from the left
-const NAV_ORDER = ["/home", "/releases", "/items", "/proposals", "/package", "/pact", "/pact/schedule", "/schedule", "/payroll", "/payroll/certified", "/settings", "/help"];
+const NAV_ORDER = ["/home", "/releases", "/items", "/proposals", "/package", "/pact", "/pact/schedule", "/pact/work-order", "/schedule", "/payroll", "/payroll/certified", "/settings", "/help"];
 const navIndex = (p: string) => { let best = -1; NAV_ORDER.forEach((h, i) => { if ((p === h || p.startsWith(h + "/")) && (best < 0 || h.length > NAV_ORDER[best].length)) best = i; }); return best; };
 
 export default function PortalLayout({ children }: { children: React.ReactNode }) {
@@ -97,8 +97,8 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
     key: "nycha", label: "NYCHA",
     items: [["/releases", "Releases", "📄"], ["/items", "Price Book", "📗"], ["/proposals", "Proposals", "📋"], ["/package", "Invoice Package", "🧾"]],
   };
-  // two tabs, kept apart: Billing (POs, prices, invoices) and Schedule (the calendar and the crews)
-  const PACT: Group = { key: "pact", label: "PACT", items: [["/pact", "Billing", "🏢"], ["/pact/schedule", "Schedule", "📅"]] };
+  // three tabs, kept apart: Billing (POs, prices, invoices), Schedule (the calendar and the crews) and Work Order (the tenant's sign-off paper)
+  const PACT: Group = { key: "pact", label: "PACT", items: [["/pact", "Billing", "🏢"], ["/pact/schedule", "Schedule", "📅"], ["/pact/work-order", "Work Order", "📝"]] };
   // entries render in order: plain links and group menus mixed
   const entries: (["link", string, string] | ["group", Group])[] = [["link", "/home", "Home"]];
   if (role === "admin" || role === "office") {

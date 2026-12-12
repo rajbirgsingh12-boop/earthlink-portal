@@ -82,7 +82,8 @@ export const workOrderFileName = (w: WorkOrder): string => {
   const street = fileSafe((w.building || "").split(",")[0]);
   const po = fileSafe(poOf(w.poNumber));
   const where = street ? [street, fileSafe(w.apartment)].filter(Boolean).join(" ") : po ? `PO ${po}` : "";
-  const cut = where.slice(0, 80 - "Work Order .pdf".length).trim();
+  // (a cut that lands in the middle of an emoji drops the half that is left)
+  const cut = where.slice(0, 80 - "Work Order .pdf".length).replace(/[\ud800-\udbff]$/, "").trim();
   return cut ? `Work Order ${cut}.pdf` : "Work Order.pdf";
 };
 
@@ -109,12 +110,12 @@ const EASY = 7;
 // never narrower, so the place to break is found by halving. A word wider
 // than the box can't be broken, so that size doesn't fit at all.
 const IN = 4, TEXT_W = W - 2 * IN;
-const lineCount = (font: PDFFont, v: string, size: number): number => {
-  let n = 0;
+// the lines themselves, or null when a word is wider than the box at that size
+const linesOf = (font: PDFFont, v: string, size: number): string[] | null => {
+  const out: string[] = [];
   for (const para of v.split("\n")) {
     let rest: string | undefined = para;
     while (rest !== undefined) {
-      n += 1;
       let at: number = rest.length;
       if (font.widthOfTextAtSize(rest, size) >= TEXT_W) {
         // the spaces it may break at (never the very first character)
@@ -126,14 +127,16 @@ const lineCount = (font: PDFFont, v: string, size: number): number => {
           const mid = (lo + hi) >> 1;
           if (font.widthOfTextAtSize(rest.slice(0, cuts[mid]), size) < TEXT_W) lo = mid; else hi = mid;
         }
-        if (lo < 0) return Infinity;
+        if (lo < 0) return null;
         at = cuts[lo];
       }
+      out.push(rest.slice(0, at));
       rest = rest.slice(at) ? rest.slice(at).trim() : undefined;
     }
   }
-  return n;
+  return out;
 };
+const lineCount = (font: PDFFont, v: string, size: number): number => linesOf(font, v, size)?.length ?? Infinity;
 // the height a box needs to hold its text at a size: pdf-lib's line height
 // for every line, the last line's tails, and the edges. The room is shared
 // out many times over while a page settles, always over the same three
@@ -177,6 +180,9 @@ const largest = (fits: (size: number) => boolean): number => {
 };
 // the largest size a box of this height holds all of its writing at, or 0
 const fitBox = (font: PDFFont, v: string, height: number) => largest((size) => needs(font, v, size) <= height);
+// the largest size a text's longest word fits the width at (a long web
+// address can't be broken): no amount of height prints it any larger
+const widest = (font: PDFFont, v: string) => largest((size) => needs(font, v, size) < Infinity);
 // what goes in the three boxes: the description, the explanation under a Yes,
 // and the notes, each with the line breaks that were typed
 const writingOf = (wo: WorkOrder) => [manyLines(wo.description), manyLines(wo.additionalWhy), manyLines(wo.notes)];
@@ -194,7 +200,9 @@ const shareRoom = (font: PDFFont, texts: string[], spare: number): number[] => {
   ];
   for (const b of writing) b.h = Math.max(b.min, b.h);
   const total = writing.reduce((a, b) => a + b.h, 0);
-  const reqAt = (size: number) => writing.map((b) => Math.max(b.min, needs(font, b.v, size)));
+  // a box held small by its width is sized at that size, so it doesn't hold the other two down with it
+  const caps = writing.map((b) => widest(font, b.v));
+  const reqAt = (size: number) => writing.map((b, i) => Math.max(b.min, needs(font, b.v, Math.min(size, caps[i] || size))));
   const size = largest((s) => reqAt(s).reduce((a, r) => a + r, 0) <= total);
   if (size) {
     const req = reqAt(size);
@@ -213,7 +221,11 @@ const shareRoom = (font: PDFFont, texts: string[], spare: number): number[] => {
 };
 // the smallest size the writing will print at, with the boxes at these heights
 const printSize = (font: PDFFont, texts: string[], heights: number[]) =>
-  Math.min(10, ...texts.map((v, i) => (v ? fitBox(font, v, heights[i]) : 10)));
+  Math.min(10, ...texts.map((v, i) => {
+    const size = v ? fitBox(font, v, heights[i]) : 10;
+    // (a box already as large as its width lets it print doesn't count against the page)
+    return size && size >= widest(font, v) ? 10 : size;
+  }));
 
 export async function buildWorkOrderPdf(w: WorkOrder, logo?: Uint8Array): Promise<Uint8Array> {
   try { return await buildIt(w, logo); } finally { measured.clear(); }
@@ -256,7 +268,7 @@ async function buildIt(w: WorkOrder, logo?: Uint8Array): Promise<Uint8Array> {
 // `final`: false for a drawing that is only measured, so the boxes' looks are
 // left unmade.
 async function render(wo: WorkOrder, spare: number, tight: number, final: boolean, logo?: Uint8Array) {
-  const { PDFDocument, PDFName, StandardFonts, TextAlignment, drawCheckMark, drawEllipse, rgb } = await import("pdf-lib");
+  const { PDFDocument, PDFHexString, PDFName, StandardFonts, TextAlignment, drawCheckMark, drawEllipse, rgb } = await import("pdf-lib");
   const doc = await PDFDocument.create();
   const L = COMPANY.letterhead;
   doc.setTitle(workOrderFileName(wo).replace(/\.pdf$/i, ""));
@@ -329,8 +341,18 @@ async function render(wo: WorkOrder, spare: number, tight: number, final: boolea
     tf.addToPage(page, { x: M + 3, y: top - height + 3, width: W - 6, height: height - 6, font: helv, textColor: C(INK), ...CLEAR });
     // (the writing was measured to fit when the room was shared; only more
     // than the page holds even at the smallest size has no size that fits)
-    tf.setFontSize(v ? fitBox(helv, v, height) || SMALLEST : 10);
-    if (v) tf.setText(v);
+    const size = v ? fitBox(helv, v, height) || SMALLEST : 10;
+    tf.setFontSize(size);
+    if (!v) return;
+    // The box's look is drawn here from lines already broken the quick way:
+    // left to pdf-lib, a page-long paragraph is measured over again for every
+    // word and the phone sits frozen. The field then gets the words back as
+    // they were typed, so editing the PDF starts from them.
+    const lines = final ? linesOf(helv, v, size) : null;
+    if (!lines) { tf.setText(v); return; }
+    tf.setText(lines.join("\n"));
+    tf.updateAppearances(helv);
+    tf.acroField.setValue(PDFHexString.fromText(v));
   };
   // pdf-lib's own tick and dot come in a box or a ring of their own in black;
   // the squares and circles here are drawn on the page in the form's colors,

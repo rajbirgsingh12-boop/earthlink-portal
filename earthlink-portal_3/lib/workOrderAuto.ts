@@ -147,21 +147,42 @@ const filesOf = async (jobId: string): Promise<Att[] | null> => {
   return Array.isArray(atts) ? (atts as Att[]).filter((a) => a && typeof a.path === "string") : [];
 };
 const hasWorkOrder = (atts: Att[]) => atts.some((a) => a.path.includes(WO_FOLDER));
+// storage's answer when a file is already in that place and it was told not to replace it
+const isTaken = (e: unknown) => {
+  const x = (e || {}) as { statusCode?: unknown; status?: unknown; message?: unknown };
+  return String(x.statusCode ?? x.status ?? "") === "409" || /exists|duplicate/i.test(String(x.message ?? ""));
+};
 // `onlyIfNone`: a job that already has a work order keeps it as it is (an old
 // PO uploaded again gets one once, and never a second beside a typed-up one)
 export async function keepWorkOrderOnJob(jobId: string, blob: Blob, name: string, opts: { onlyIfNone?: boolean } = {}): Promise<WoMade> {
   try {
     const path = `pact/${jobId}/made/work-orders/${shelfName(name)}`;
-    if (opts.onlyIfNone) {
-      const before = await filesOf(jobId);
-      if (!before) return "failed";
-      if (hasWorkOrder(before)) return "already";
-    }
-    const { error } = await sb().storage.from("docs").upload(path, blob, { upsert: true, contentType: "application/pdf" });
-    if (error) return "failed";
+    // the job's list is read before anything goes on the shelf: a job that
+    // was deleted (or can't be reached) gets no file that nothing lists
+    const before = await filesOf(jobId);
+    if (!before) return "failed";
+    if (opts.onlyIfNone && hasWorkOrder(before)) return "already";
+    // a file put up here that the list then can't take comes back off. One
+    // the list named already was only replaced in place, and stays
+    const wasListed = before.some((a) => a.path === path);
+    const undo = async () => { if (!wasListed) { try { await sb().storage.from("docs").remove([path]); } catch { /* best effort */ } } };
+    // A copy made only because there was none never writes over a file: one
+    // already in that place is another phone's, kept in the same moment under
+    // the same name (or a leftover), and it is the one that stays.
+    const { error } = await sb().storage.from("docs").upload(path, blob, { upsert: !opts.onlyIfNone, contentType: "application/pdf" });
+    const taken = !!error && !!opts.onlyIfNone && isTaken(error);
+    if (error && !taken) return "failed";
     // read again now: photos or a PO may have landed on the job since
     const existing = await filesOf(jobId);
-    if (!existing) return "failed";
+    if (!existing) { if (!taken) await undo(); return "failed"; }
+    if (taken) {
+      // the file there is listed like any other when nothing names it yet
+      if (!hasWorkOrder(existing)) {
+        const { error: listErr } = await sb().from("pact_jobs").update({ attachments: [...existing, { name, path }] }).eq("id", jobId);
+        if (listErr) return "failed";
+      }
+      return "already";
+    }
     // One work order per job: a copy kept under another name (the one the PO
     // made before the apartment was typed in, say) comes off the list, then
     // off the shelf, so the job never shows an out-of-date one beside it. A
@@ -172,7 +193,7 @@ export async function keepWorkOrderOnJob(jobId: string, blob: Blob, name: string
     if (listed && !stale.length) return "kept"; // already listed, and now replaced on the shelf
     const next = [...existing.filter((a) => !stale.includes(a)), ...(listed ? [] : [{ name, path }])];
     const { error: listErr } = await sb().from("pact_jobs").update({ attachments: next }).eq("id", jobId);
-    if (listErr) return "failed";
+    if (listErr) { await undo(); return "failed"; }
     // (a copy the list no longer names harms nothing if it stays on the shelf)
     if (stale.length) { try { await sb().storage.from("docs").remove(stale.map((a) => a.path)); } catch { /* best effort */ } }
     return "kept";

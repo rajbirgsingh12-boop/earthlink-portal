@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 // One flash per page, in one place. The hook keeps the message and its timer;
 // the component draws it. A message stays up long enough to be read (2.5s to
 // 8s, by its length). "progress" has no timer and sits in the same slot while
-// the page is busy. An Undo action lives exactly as long as its toast.
+// the page is busy. An Undo action lives exactly as long as its toast, so a
+// toast that carries one stays the full 8s however short its words are.
 export type ToastAction = { label: string; onClick: () => void };
 
 export function useFlash() {
@@ -20,7 +21,7 @@ export function useFlash() {
     setMsg(m);
     setAction(a);
     if (!m) return;
-    timer.current = setTimeout(() => { timer.current = null; setMsg(""); setAction(null); }, Math.min(8000, Math.max(2500, 1800 + m.length * 35)));
+    timer.current = setTimeout(() => { timer.current = null; setMsg(""); setAction(null); }, a ? 8000 : Math.min(8000, Math.max(2500, 1800 + m.length * 35)));
   }, []);
   const flash = useCallback((m: string) => show(m, null), [show]);
   // the Undo button runs the given function and takes the toast down with it

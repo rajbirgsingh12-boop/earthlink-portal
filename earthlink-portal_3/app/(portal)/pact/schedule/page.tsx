@@ -410,7 +410,7 @@ export default function PactCalendar() {
         const j = jobsRef.current.find((x) => x.id === out.id);
         const day = out.moved ? out.movedTo : j?.start_date;
         if (day) goTo(day);
-        flash(`${out.moved ? `${label} is already here. The new PO moves it to ${prettyDate(out.movedTo!)}` : `${label} is already here${day ? `, on ${prettyDate(day)}` : " with no day yet"}; nothing new was created`}${woMade}`);
+        flash(`${out.moved ? `${label} is already here. The new PO moves it to ${prettyDate(out.movedTo!)}` : `${label} is already here${day ? `, on ${prettyDate(day)}` : " with no day yet"}${woMade ? "; its work order was added" : "; nothing new was created"}`}${out.moved ? woMade : ""}`);
         return;
       }
       if (out.unreadable) {

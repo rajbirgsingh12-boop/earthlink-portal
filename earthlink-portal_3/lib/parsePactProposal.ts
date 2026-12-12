@@ -27,7 +27,8 @@ export function docxToText(buf: ArrayBuffer): string {
 
 const money = (s: string) => parseFloat(s.replace(/[$,\s]/g, "")) || 0;
 
-export interface PactProposalExtra { taxPct?: number }
+// `ownLetter`: the read came off one of our own proposal letters, not a partner's PO
+export interface PactProposalExtra { taxPct?: number; ownLetter?: boolean }
 
 // is this letter-style text one of our proposals? (vs a partner PO pdf) — the
 // ones the portal writes carry a Scope of Work heading; the ones the owner
@@ -315,7 +316,7 @@ export function parsePactProposalText(raw: string): PactPoFields & PactProposalE
   return {
     po, poDate, desc, scope: rows.map((r) => r.description).join(". ").slice(0, 600), partner: "", address, billBlock, contact: contactName, punit, rowsAddUp: true,
     amount: (skipped > 0 ? 0 : grand) || (billed > 0 ? Math.round(billed * (1 + (taxPct ?? 8.875) / 100) * 100) / 100 : 0),
-    rows, readable: rows.length > 0 || !!po || !!svc, taxPct,
+    rows, readable: rows.length > 0 || !!po || !!svc, taxPct, ownLetter: true,
   };
 }
 

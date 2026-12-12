@@ -1014,11 +1014,16 @@ export default function Pact() {
       const woMade = (m: string) => (out.workOrder === "kept" ? `${m.replace(/\.$/, "")} · work order made` : m);
       if (out.kind === "dupe") {
         const label = out.po ? `PO ${out.po}` : "That proposal";
-        flash(woMade(out.moved
-          ? `${label} is already here. The new PO moves it to ${prettyDate(out.movedTo!)}.`
+        // a work order typed up or made earlier is never written over, so one made from the shorter wording is pointed out
+        const behind = out.workOrder === "already" ? " · the work order on the job still has the old wording: open Work order from the job menu and download it again" : "";
+        // (a job that only gained its work order did get something new: said that way, not as "nothing new")
+        flash(out.moved
+          ? woMade(`${label} is already here. The new PO moves it to ${prettyDate(out.movedTo!)}.`)
           : out.grew
-            ? `${label} is already here. Picked up the PO's full wording (tap Price from list to refresh the lines).`
-            : `${label} is already here${out.canceled ? " (canceled)" : ""}. Opened it, nothing new was created.`));
+            ? `${woMade(`${label} is already here. Picked up the PO's full wording (tap Price from list to refresh the lines).`)}${behind}`
+            : out.workOrder === "kept"
+              ? `${label} is already here. Opened it and added its work order.`
+              : `${label} is already here${out.canceled ? " (canceled)" : ""}. Opened it, nothing new was created.`);
         return;
       }
       // the finished job, with the lines the price list filled in — and if

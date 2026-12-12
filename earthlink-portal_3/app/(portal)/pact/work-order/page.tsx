@@ -93,7 +93,9 @@ const sameForm = (a: WorkOrder, b: WorkOrder) => JSON.stringify(a) === JSON.stri
 // A job laid over the form (lib/workOrderAuto says what a job gives: its own
 // details, the kinds of work its description names, the day it was completed
 // only off a job marked done with its finish day). Where the job has nothing,
-// a box the last fill filled empties and a box typed by hand stays. The
+// a box the last fill filled empties and a box typed by hand stays. When the
+// form already names this job's PO, a box corrected by hand stays as well:
+// coming back to the same job never takes a correction away. The
 // description is only replaced while it is still the job's words (or empty).
 // The last fill's ticks are its to replace; a tick put on or taken off by hand
 // stays. `fresh`: a blank form for this job instead, nothing kept.
@@ -104,7 +106,11 @@ const fillFrom = (j: WoJob, w: WorkOrder, auto: Auto, fresh: boolean): { form: W
     apartment: got.apartment, description: got.description, dateCompleted: got.dateCompleted,
   };
   if (fresh) return { form: got, auto: { ...next, types: got.types } };
-  const field = (was: string, k: AutoKey) => next[k] || (was === (auto[k] ?? "") ? "" : was);
+  const same = !!w.poNumber.trim() && poKey(w.poNumber) === poKey(got.poNumber);
+  const field = (was: string, k: AutoKey) => {
+    const hand = was !== (auto[k] ?? "");
+    return same && hand && was.trim() ? was : next[k] || (hand ? was : "");
+  };
   const wasAuto = auto.types || [];
   const handOn = w.types.filter((t) => !wasAuto.includes(t));
   const handOff = wasAuto.filter((t) => !w.types.includes(t));
@@ -202,6 +208,15 @@ export default function WorkOrderPage() {
     const t = setTimeout(() => remember(CACHE.draft, { form: w, link, auto } as Draft), 400);
     return () => clearTimeout(t);
   }, [w, link, auto]);
+  // and at once when the page is left or the phone puts it away, so the last
+  // key (or a Start over) inside that beat is not lost
+  useEffect(() => {
+    const save = () => { if (restored.current) remember(CACHE.draft, { form: now.current.w, link: now.current.link, auto: now.current.auto } as Draft); };
+    const hidden = () => { if (document.visibilityState === "hidden") save(); };
+    window.addEventListener("pagehide", save);
+    document.addEventListener("visibilitychange", hidden);
+    return () => { window.removeEventListener("pagehide", save); document.removeEventListener("visibilitychange", hidden); save(); };
+  }, []);
 
   const loadJobs = async () => {
     const { data, error } = await sb().from("pact_jobs").select(CREW_JOB_COLS).order("created_at", { ascending: false });
@@ -224,20 +239,13 @@ export default function WorkOrderPage() {
     return jobs.filter((j) => matches(t, poOfJob(j), j.partner, j.address, j.development, j.property_unit, j.description));
   }, [jobs, q]);
 
-  // A PO picked: the job's own details go in over the form (fillFrom says
-  // what stays), never a made-up date.
-  const pick = (j: Job) => {
-    const po = poOfJob(j);
-    const got = fillFrom(j, w, auto, false);
-    setW(got.form); setAuto(got.auto);
-    setLink({ id: j.id, po });
-    setQ("");
-    flash(`Filled in from ${poLabel(po)}`);
-  };
-  // A job that came in by upload or by link: filled in and linked the same way,
-  // except that a form holding work for another PO is put aside rather than
-  // mixed in. That one gets a fresh form for this PO, and Undo brings the other
-  // one back. Says with what words, with Undo when something was put aside.
+  // A job picked from the list, uploaded or opened by link: its own details go
+  // in over the form (fillFrom says what stays), never a made-up date, and the
+  // form is linked to it. A form holding work for another PO is put aside
+  // rather than mixed in: one tenant's name and sign-off must never print on
+  // another apartment's paper. That one gets a fresh form for this PO, and
+  // Undo brings the other one back. Says with what words, and that something
+  // was put aside when it was.
   const take = (j: WoJob, said: string) => {
     const was = now.current;
     const po = poOfJob(j);
@@ -246,9 +254,10 @@ export default function WorkOrderPage() {
     setW(got.form); setAuto(got.auto);
     setLink({ id: j.id, po });
     setQ("");
-    if (other) flashWithUndo(plain(said), () => { setW(was.w); setLink(was.link); setAuto(was.auto); });
+    if (other) flashWithUndo(plain(`${said}${/[.!?]$/.test(said) ? "" : "."} The work order for ${poLabel(plain(was.w.poNumber.trim()))} was put aside.`), () => { setW(was.w); setLink(was.link); setAuto(was.auto); });
     else flash(said);
   };
+  const pick = (j: Job) => take(j, `Filled in from ${poLabel(poOfJob(j))}`);
 
   // A partner's PO uploaded here goes in through the same door as on the
   // Billing and Schedule tabs (lib/pactIntake): one PO is one job, so a PO
@@ -348,7 +357,14 @@ export default function WorkOrderPage() {
   // job's PO. A form typed over by hand for another PO (yesterday's draft
   // used again for a PO that isn't in the portal) would otherwise be filed
   // on the job it was first filled in from.
-  const linkHolds = !!link && poKey(w.poNumber) === poKey(link.po);
+  // A job with no PO number is held by the building it gave instead: its PO
+  // box and the form's are both empty whatever else is typed. (A job that
+  // gave no building either, a scan with no text, holds as it is.)
+  const sameText = (a: string, b: string) => plain(a).trim().replace(/\s+/g, " ").toLowerCase() === plain(b).trim().replace(/\s+/g, " ").toLowerCase();
+  const holds = (l: Linked | null, f: WorkOrder, a: Auto) => !!l && poKey(f.poNumber) === poKey(l.po) && (!!poKey(l.po) || !a.building || sameText(f.building, a.building));
+  const linkHolds = holds(link, w, auto);
+  // what was changed when it no longer holds
+  const heldBy = (l: Linked) => (poKey(l.po) ? "PO number" : "building");
   // where the copy can be seen: on Billing, in that job's files, for both admins
   const keptWords = (po: string) => `a copy is kept on ${poLabel(po)}`;
 
@@ -359,7 +375,7 @@ export default function WorkOrderPage() {
     const name = askFileName(def);
     if (!name) return;
     const from = link;
-    const job = from && poKey(printed.poNumber) === poKey(from.po) ? from : null;
+    const job = holds(from, printed, auto) ? from : null;
     busyNow.current = true; setBusy("dl");
     try {
       const [{ buildWorkOrderPdf }, logo] = await Promise.all([import("@/lib/workOrderPdf"), logoBytes()]);
@@ -369,7 +385,7 @@ export default function WorkOrderPage() {
       // under too), and in place of the copy already on the job, even one kept
       // under another name before the apartment was typed in: the job has one
       const tail = !from ? ""
-        : !job ? ` · not kept on ${poLabel(from.po)}: the PO number was changed`
+        : !job ? ` · not kept on ${poLabel(from.po)}: the ${heldBy(from)} was changed`
           : (await keepWorkOrderOnJob(job.id, blob, def)) === "kept" ? ` · ${keptWords(job.po)}` : " · the copy couldn't be kept on the job";
       flash(`Work order downloaded${tail}`);
     } catch (err) {
@@ -461,7 +477,7 @@ export default function WorkOrderPage() {
           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 text-[12px] text-inksoft">
             {linkHolds
               ? <span>From {poLabel(link.po)} · a copy of the PDF is kept on that job.</span>
-              : <span className="text-carbon">From {poLabel(link.po)}, but the PO number below has changed · the PDF will only download, with no copy on that job.</span>}
+              : <span className="text-carbon">From {poLabel(link.po)}, but the {heldBy(link)} below has changed · the PDF will only download, with no copy on that job.</span>}
             <button type="button" className="btn-link" onClick={() => { setLink(null); flash("Unlinked. The PDF will only download"); }}>Unlink</button>
           </div>
         )}

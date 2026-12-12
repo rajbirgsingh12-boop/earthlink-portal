@@ -189,6 +189,9 @@ export async function intakePoFile(file: File, priceBook: () => Promise<PriceIte
   // against letters that printed a different rate
   taxFromDoc = (fields as { taxPct?: number }).taxPct ?? taxFromDoc;
   const f = fields;
+  // our own proposal letter, as Word or as the PDF of one coming back signed:
+  // the reader says which it read, the file's name alone can't
+  const ownLetter = isDocx || !!(f as { ownLetter?: boolean }).ownLetter;
   const unreadable = !f.po && !f.partner && !f.desc;
   // an unreadable PDF must not smuggle in a dollar amount from a stray "Total $" hit
   const amount = unreadable ? 0 : f.amount;
@@ -231,7 +234,7 @@ export async function intakePoFile(file: File, priceBook: () => Promise<PriceIte
     // an old PO uploaded again gets its work order once, when the job has none
     // yet (read fresh, after the changes above). A canceled job gets nothing
     // new, and our own letter isn't a partner's PO
-    const workOrder = !dupe.canceled && !isDocx ? await workOrderFor(dupe.id, true) : undefined;
+    const workOrder = !dupe.canceled && !ownLetter ? await workOrderFor(dupe.id, true) : undefined;
     return { kind: "dupe", id: dupe.id, po: f.po, canceled: !!dupe.canceled, moved, ...(moved ? { movedTo: f.accessDate } : {}), grew, ...(workOrder ? { workOrder } : {}) };
   }
   // a "NOT APPROVED" stamp is normal — the partner approves after the
@@ -263,7 +266,7 @@ export async function intakePoFile(file: File, priceBook: () => Promise<PriceIte
   // the work order, made only now that the PO's own place on the list is
   // written (that write sets the list, so anything added before it would be
   // lost). A PDF nothing could be read from has nothing to put on one
-  const workOrder = !isDocx && !unreadable ? await workOrderFor(made as unknown as WoJob, false) : undefined;
+  const workOrder = !ownLetter && !unreadable ? await workOrderFor(made as unknown as WoJob, false) : undefined;
   return { kind: "made", id: made.id, job: made, po: f.po, unreadable, isDocx, readBy, readNote, how, flags, ...(f.accessDate ? { accessDate: f.accessDate } : {}), ...(attachError ? { attachError } : {}), ...(workOrder ? { workOrder } : {}) };
 }
 

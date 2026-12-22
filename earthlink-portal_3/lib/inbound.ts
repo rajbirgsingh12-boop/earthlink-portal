@@ -36,6 +36,8 @@ import {
 import { AFTER_HOW, atJob, jobName, langOf } from "@/lib/crewText";
 import { addWorkDays, currentWorkDay, workDaysOf } from "@/lib/workDays";
 import { bookPrice } from "@/lib/priceServer";
+import { limitsServer, shrinkTexted } from "@/lib/shrinkServer";
+import { MB } from "@/lib/photoLimits";
 import { roomsIn } from "@/lib/priceBook";
 import { isFlat } from "@/lib/partnerSheet";
 import { workLines, paperworkRepair } from "@/lib/paperwork";
@@ -1490,14 +1492,19 @@ export async function handleInbound(db: Db, inb: Inbound, seen: Seen): Promise<s
     return answer(r ? `${r}\n${line}` : inb.jobHint ? undefined : line);
   }
 
-  // fetch each picture from Twilio and store it in that folder, all at once,
-  // so ten pictures take about as long as one (Twilio waits 15 seconds for the answer)
-  const store = async (dir: string, kind: string): Promise<Photo[]> => (await Promise.all(photos.map(async (m, i): Promise<Photo | null> => {
-    const got = await inb.fetchMedia(m.url);
-    if (!got) return null;
-    const name = photoName(kind, now, (emp?.name || "").trim().split(/\s+/)[0] || "", sid, i, photos.length, m.ext);
-    return (await db.upload(dir + name, got.bytes, got.type || m.type)) ? { name, path: dir + name } : null;
-  }))).filter((p): p is Photo => !!p);
+  // fetch each picture from Twilio, make it small (Settings → Pictures) and
+  // store it in that folder, all at once, so ten pictures take about as long as
+  // one (Twilio waits 15 seconds for the answer)
+  const store = async (dir: string, kind: string): Promise<Photo[]> => {
+    const limits = limitsServer();
+    return (await Promise.all(photos.map(async (m, i): Promise<Photo | null> => {
+      const got = await inb.fetchMedia(m.url);
+      if (!got) return null;
+      const pic = await shrinkTexted({ bytes: got.bytes, type: got.type || m.type, ext: m.ext }, (await limits).each * MB);
+      const name = photoName(kind, now, (emp?.name || "").trim().split(/\s+/)[0] || "", sid, i, photos.length, pic.ext);
+      return (await db.upload(dir + name, pic.bytes, pic.type)) ? { name, path: dir + name } : null;
+    }))).filter((p): p is Photo => !!p);
+  };
   // their jobs (two weeks either side of today), and today's
   const jobs = emp ? await jobsOf(db, emp, today) : { rows: [] as MineRow[], mine: [] as JobKey[] };
   const todayIds = new Set(jobs.rows.filter((r) => r.day === today).map((r) => r.pact_job_id || r.release_id || "").filter(Boolean));

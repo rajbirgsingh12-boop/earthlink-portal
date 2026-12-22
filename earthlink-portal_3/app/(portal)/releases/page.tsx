@@ -25,7 +25,9 @@ import { buildPackagePdf, downloadPdf } from "@/lib/packageDocs";
 import PrintShell from "@/components/PrintShell";
 import { downloadSosPdf, blankSosLine, type SosData, type SosLine } from "@/lib/sosForm";
 import { COMPANY } from "@/lib/company";
-import { shrinkImage } from "@/lib/shrinkImage";
+import { bigWords, shrinkAll, shrinkImage } from "@/lib/shrinkImage";
+import { photoLimits } from "@/lib/photoLimitsSaved";
+import { MB } from "@/lib/photoLimits";
 import { useNumBuffer } from "@/lib/numBuffer";
 import { planFolder, isReleaseFileName, parseReleaseFileName, contractKey, type FileMatch } from "@/lib/matchRelease";
 import ActionMenu, { RowActions } from "@/components/ActionMenu";
@@ -698,9 +700,13 @@ export default function Releases() {
 
   // uploads the files, then writes the attachment list ONCE against the freshest
   // row — the old one-at-a-time loop overwrote itself and kept only the last photo
-  const attachFileList = async (r: Release, files: File[]) => {
-    if (files.length === 0) return;
+  // (pictures are made small first: Settings → Pictures; `as`, what they are called on the release)
+  const attachFileList = async (r: Release, picked: File[], as: (f: File, i: number) => File = (f) => f) => {
+    if (picked.length === 0) return;
     setBusy(true);
+    const cap = (await photoLimits()).each * MB;
+    const small = await shrinkAll(picked, cap);
+    const files = small.map(as);
     const added: { name: string; path: string }[] = [];
     const missed: string[] = [];
     let why = "";
@@ -730,7 +736,7 @@ export default function Releases() {
         setAttachRel((prev) => (prev && prev.id === r.id ? { ...prev, attachments: list } : prev));
         keepRows(r.contract_id || active, (x) => (x.id === r.id ? { ...x, attachments: list } : x));
         // (one that didn't go up is said: too big, or the signal)
-        flash(missedMsg || (added.length === 1 ? `Attached ${added[0].name}` : `Attached ${added.length} files`));
+        flash(missedMsg || bigWords(picked, small, cap) || (added.length === 1 ? `Attached ${added[0].name}` : `Attached ${added.length} files`));
       }
     }
     setBusy(false);
@@ -767,13 +773,12 @@ export default function Releases() {
   // timestamped job photos straight from the phone camera — shrunk before upload;
   // second-resolution stamp so retakes moments apart never overwrite each other
   const addPhotos = async (r: Release, files: File[]) => {
-    // (a video goes up as it is; pictures are shrunk like camera shots)
-    const shrunk = await Promise.all(files.map((f) => (/^video\//i.test(f.type) ? Promise.resolve(f) : shrinkImage(f))));
     const stamp = new Date().toISOString().slice(0, 19).replace("T", "_").replace(/:/g, "");
-    await attachFileList(r, shrunk.map((f, i) => {
+    // (a video goes up as it is)
+    await attachFileList(r, files, (f, i) => {
       const ext = (f.name.match(/\.\w+$/) || [/^video\//i.test(f.type) ? ".mp4" : ".jpg"])[0];
       return new File([f], `photo_${stamp}${files.length > 1 ? `_${i + 1}` : ""}${ext}`, { type: f.type });
-    }));
+    });
   };
 
 

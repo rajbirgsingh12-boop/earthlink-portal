@@ -1267,7 +1267,7 @@ export default function Pact() {
         const w = had.length !== items.length ? twins.find((x) => Number(x.qty) === n) || twins[0] : had[i]?.key === it.key ? had[i] : had.find((x) => x.key === it.key);
         if (!w || n <= ASK_ABOVE || n === Number(w.qty) || !soldByThePiece(it.key, list)) return it;
         const room = normUnit(it.unit || "") === "ROOM", what = it.description.split(/[,:;\n]/)[0].trim() || "This line";
-        return window.confirm(`${what}: priced by the ${room ? "room" : "piece"}, not by the square foot. Are there really ${n} ${room ? "rooms" : "of them"}? Cancel puts back ${Number(w.qty) || 1}.`) ? it : { ...it, qty: Number(w.qty) || 1, unit: w.unit };
+        return window.confirm(`${what}: priced by the ${room ? "room" : "piece"}, not by the square foot. Are there really ${n} ${room ? "rooms" : "of them"}? Cancel puts back ${Number(w.qty) || 1}.`) ? it : { ...it, qty: Number(w.qty) || 1, unit: w.unit, counted: w.counted };
       });
       if (fixed.some((it, i) => it !== items[i])) flash("The quantity went back. Put the square feet in the notes.");
       items = fixed;

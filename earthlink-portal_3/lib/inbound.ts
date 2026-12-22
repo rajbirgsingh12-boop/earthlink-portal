@@ -36,10 +36,9 @@ import {
 import { AFTER_HOW, atJob, jobName, langOf } from "@/lib/crewText";
 import { addWorkDays, currentWorkDay, workDaysOf } from "@/lib/workDays";
 import { bookPrice } from "@/lib/priceServer";
-import { limitsServer, shrinkTexted } from "@/lib/shrinkServer";
-import { MB } from "@/lib/photoLimits";
+import { shrinkTexted } from "@/lib/shrinkServer";
 import { roomsIn } from "@/lib/priceBook";
-import { isFlat } from "@/lib/partnerSheet";
+import { byTheWall } from "@/lib/partnerSheet";
 import { workLines, paperworkRepair } from "@/lib/paperwork";
 import type { SfLine } from "@/lib/measure";
 
@@ -696,7 +695,7 @@ async function measureIn(db: Db, o: { emp: Emp; body: string; from: string; sid:
   const job = await threadJob(db, pick.id);
   if (!job) return null;
   const lines = measureLines(itemsOf(job));
-  const parsed = parseMeasures(o.body, lines, false, { ignore, flat: itemsOf(job).some((it) => isFlat(it.key)) });
+  const parsed = parseMeasures(o.body, lines, false, { ignore, flat: byTheWall(itemsOf(job)) });
   if (parsed.kind === "none") return null;
   if (billed(job)) return invoicedText(jobName(pick, lang), lang);
   if (parsed.kind === "ask") {
@@ -1152,6 +1151,17 @@ const FIX_WORDS = /\b(wrong|equivocad[oa]|right one|correct (?:po|one|job)|shoul
 // a text in: the answer to send back, or nothing. `seen` is filled in for the
 // caller (who it was from, what it carried) once the text is known to be new.
 export async function handleInbound(db: Db, inb: Inbound, seen: Seen): Promise<string | undefined> {
+  const sent: Stored[] = [];
+  const at = Date.now();
+  try { return await takeIn(db, inb, seen, sent); } finally {
+    // its pictures are made small once the answer is out (the call itself ends at 60 seconds).
+    // The rows they are on: this phone's, written just now, and the notice a door's picture was added to
+    const rows = [`and(from_phone.eq.${enc(inb.from)},created_at.gte.${enc(new Date(at - 60_000).toISOString())})`, ...new Set(sent.flatMap((p) => (p.row ? [`id.eq.${p.row}`] : [])))];
+    if (sent.length) waitUntil(shrinkTexted(db, sent, `or=(${rows.join(",")})`, at + 40_000));
+  }
+}
+interface Stored { name: string; bytes: ArrayBuffer; row?: string }
+async function takeIn(db: Db, inb: Inbound, seen: Seen, sent: Stored[]): Promise<string | undefined> {
   const { from, body, sid, photos, other } = inb;
   const now = new Date();
   const today = nyDay(now);
@@ -1492,19 +1502,17 @@ export async function handleInbound(db: Db, inb: Inbound, seen: Seen): Promise<s
     return answer(r ? `${r}\n${line}` : inb.jobHint ? undefined : line);
   }
 
-  // fetch each picture from Twilio, make it small (Settings → Pictures) and
-  // store it in that folder, all at once, so ten pictures take about as long as
-  // one (Twilio waits 15 seconds for the answer)
-  const store = async (dir: string, kind: string): Promise<Photo[]> => {
-    const limits = limitsServer();
-    return (await Promise.all(photos.map(async (m, i): Promise<Photo | null> => {
-      const got = await inb.fetchMedia(m.url);
-      if (!got) return null;
-      const pic = await shrinkTexted({ bytes: got.bytes, type: got.type || m.type, ext: m.ext }, (await limits).each * MB);
-      const name = photoName(kind, now, (emp?.name || "").trim().split(/\s+/)[0] || "", sid, i, photos.length, pic.ext);
-      return (await db.upload(dir + name, pic.bytes, pic.type)) ? { name, path: dir + name } : null;
-    }))).filter((p): p is Photo => !!p);
-  };
+  // fetch each picture from Twilio and store it in that folder, all at once,
+  // so ten pictures take about as long as one (Twilio waits 15 seconds for the answer).
+  // `row`: the row they go on, when it was there already
+  const store = async (dir: string, kind: string, row?: string): Promise<Photo[]> => (await Promise.all(photos.map(async (m, i): Promise<Photo | null> => {
+    const got = await inb.fetchMedia(m.url);
+    if (!got) return null;
+    const name = photoName(kind, now, (emp?.name || "").trim().split(/\s+/)[0] || "", sid, i, photos.length, m.ext);
+    if (!(await db.upload(dir + name, got.bytes, got.type || m.type))) return null;
+    if (!/^video\//i.test(m.type)) sent.push({ name, bytes: got.bytes, row });
+    return { name, path: dir + name };
+  }))).filter((p): p is Photo => !!p);
   // their jobs (two weeks either side of today), and today's
   const jobs = emp ? await jobsOf(db, emp, today) : { rows: [] as MineRow[], mine: [] as JobKey[] };
   const todayIds = new Set(jobs.rows.filter((r) => r.day === today).map((r) => r.pact_job_id || r.release_id || "").filter(Boolean));
@@ -1562,7 +1570,7 @@ export async function handleInbound(db: Db, inb: Inbound, seen: Seen): Promise<s
       return holdDoor(put, batchId);
     }
     if (n && t && !(await sentNextDoor(db, emp.id, t, own?.created_at || n.created_at || ""))) {
-      const put = await store(pileDir(t, "noaccess"), "noaccess");
+      const put = await store(pileDir(t, "noaccess"), "noaccess", n.id);
       if (!put.length) return answer(lostLine(photos.length));
       if (await db.attach(t, put, [])) {
         const all = [...(n.photos || []), ...put];
@@ -1909,7 +1917,7 @@ export async function handleInbound(db: Db, inb: Inbound, seen: Seen): Promise<s
       // is how many pictures, never square feet. Words about square feet the
       // portal can't read go to the office; the crew is never asked.
       const lines = measureLines(itemsOf(thread));
-      const parsed = emp ? parseMeasures(body, lines, false, { ignore, flat: itemsOf(thread).some((it) => isFlat(it.key)) }) : { kind: "none" as const };
+      const parsed = emp ? parseMeasures(body, lines, false, { ignore, flat: byTheWall(itemsOf(thread)) }) : { kind: "none" as const };
       const measured = parsed.kind === "ok" && !billed(thread) ? await measureOnJob(db, thread, parsed.hits, { emp: emp!, body, from, sid: "", now }) : null;
       if (parsed.kind === "ask" && emp) await putRow(db, { employee_id: emp.id, from_phone: from, body, status: "reply", how: "measure", photos: [], pact_job_id: thread.id });
       const asked = parsed.kind === "ok" && billed(thread) ? invoicedText(name, lang) : "";

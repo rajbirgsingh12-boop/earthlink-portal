@@ -25,6 +25,7 @@ import { buildPackagePdf, downloadPdf } from "@/lib/packageDocs";
 import PrintShell from "@/components/PrintShell";
 import { downloadSosPdf, blankSosLine, type SosData, type SosLine } from "@/lib/sosForm";
 import { COMPANY } from "@/lib/company";
+import { placeNames } from "@/lib/placeNames";
 import { bigWords, shrinkAll, shrinkImage } from "@/lib/shrinkImage";
 import { photoLimits } from "@/lib/photoLimitsSaved";
 import { MB } from "@/lib/photoLimits";
@@ -688,7 +689,8 @@ export default function Releases() {
     // the storage takes 50 MB a file: a longer video is too big (said before a long upload, not after it)
     const tooBig = (/^video\//i.test(file.type) || isVideoName(file.name)) ? "That video is too big to upload (over 50 MB). Send a shorter one." : "That file is too big to upload (over 50 MB).";
     if (file.size > 50 * 1024 * 1024) return { why: tooBig };
-    const { error } = await sb().storage.from("docs").upload(path, file, { upsert: true });
+    // (a signal that drops is thrown, not answered)
+    const { error } = await sb().storage.from("docs").upload(path, file, { upsert: true }).catch((e: unknown) => ({ error: { message: String(e) } }));
     if (error) {
       console.error(error.message);
       return { why: /bucket/i.test(error.message) ? "File storage isn't set up yet (Settings → System check)."
@@ -706,14 +708,17 @@ export default function Releases() {
     setBusy(true);
     const cap = (await photoLimits()).each * MB;
     const small = await shrinkAll(picked, cap);
-    const files = small.map(as);
+    const placed = await placeNames(small.map(as), `${r.id}/`, ((rows.find((x) => x.id === r.id) || r).attachments || []).map((a) => a.path));
+    const files = placed.map((x) => x.file);
     const added: { name: string; path: string }[] = [];
     const missed: string[] = [];
+    const went: number[] = [];
     let why = "";
-    for (const file of files) {
-      const up = await uploadAttachment(r, file);
+    for (const [i, file] of files.entries()) {
+      const up = placed[i].there ? { name: file.name, path: `${r.id}/${file.name}` } : await uploadAttachment(r, file);
       if ("why" in up) { missed.push(file.name); if (!why || /too big/.test(up.why)) why = up.why; continue; } // (too big says so over a bad signal)
       added.push(up);
+      went.push(i);
     }
     // one file: why it didn't go up; several: which ones, then why
     const missedMsg = !missed.length ? "" : files.length === 1 ? why
@@ -729,14 +734,14 @@ export default function Releases() {
       if (error) {
         // the list didn't take them: the new files come off storage again (one already on the list was only replaced)
         const fresh = added.filter((a) => !existing.some((e) => e.path === a.path)).map((a) => a.path);
-        if (fresh.length) await sb().storage.from("docs").remove(fresh);
+        if (fresh.length) await sb().storage.from("docs").remove(fresh).catch(() => null);
         failed(error, `Couldn't attach the files. Check your signal and try again.${missedMsg ? ` ${missedMsg}` : ""}`);
       } else {
         setRows((prev) => prev.map((x) => (x.id === r.id ? { ...x, attachments: list } : x)));
         setAttachRel((prev) => (prev && prev.id === r.id ? { ...prev, attachments: list } : prev));
         keepRows(r.contract_id || active, (x) => (x.id === r.id ? { ...x, attachments: list } : x));
-        // (one that didn't go up is said: too big, or the signal)
-        flash(missedMsg || bigWords(picked, small, cap) || (added.length === 1 ? `Attached ${added[0].name}` : `Attached ${added.length} files`));
+        // (one that didn't go up is said: too big, or the signal; and so is a picture still over the limit)
+        flash([missedMsg, bigWords(went.map((i) => picked[i]), went.map((i) => small[i]), cap)].filter(Boolean).join(" ") || (added.length === 1 ? `Attached ${added[0].name}` : `Attached ${added.length} files`));
       }
     }
     setBusy(false);

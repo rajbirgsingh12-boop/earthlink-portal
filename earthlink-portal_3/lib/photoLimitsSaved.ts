@@ -16,7 +16,9 @@ async function read(): Promise<{ limits: PhotoLimits; ok: boolean; files: string
     if (!files.length) return { limits: DEFAULT_LIMITS, ok: true, files };
     const { data, error: de } = await sb().storage.from("docs").download(`${LIMITS_FOLDER}/${files[0]}`);
     if (de || !data) return { limits: DEFAULT_LIMITS, ok: false, files };
-    return { limits: cleanLimits(JSON.parse(await data.text())), ok: true, files };
+    // (a file that makes no sense is the usual numbers, and the next save takes its place)
+    const text = await data.text(), raw = (() => { try { return JSON.parse(text); } catch { return null; } })();
+    return { limits: cleanLimits(raw), ok: true, files };
   } catch { return { limits: DEFAULT_LIMITS, ok: false, files: [] }; }
 }
 

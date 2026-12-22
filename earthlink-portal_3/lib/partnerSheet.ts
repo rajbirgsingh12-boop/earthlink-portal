@@ -248,6 +248,8 @@ export const isHqsHeading = (row: string): boolean => /^\W*(?:pre\W*)?(?:h\.?q\.
 
 // a wall, a ceiling or a whole room at one flat price
 export const isFlat = (key: string | undefined): boolean => /^hqs_(?:bath|kitchen|bed|living|hall)_(?:wall|ceiling|room)/.test(key || "");
+// the job has walls, ceilings or rooms at one price each (over: a person typed other words on that line), so square feet texted or measured never add a Plaster line
+export const byTheWall = (items: { key?: string; over?: string }[]): boolean => items.some((it) => isFlat(it.key) || isFlat(it.over));
 // a door that is not the apartment's own
 export const isInsideDoor = (key: string | undefined): boolean => /^(?:hqs_(?:bath|bed|closet|living_closet|hall_closet|kitchen_cabinet)_(?:door|parts)|fb_interior_door)$/.test(key || "");
 

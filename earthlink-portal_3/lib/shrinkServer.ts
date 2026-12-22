@@ -1,13 +1,16 @@
-// Server-only: the pictures the crew texts in, made small before they are
-// stored. They come from the phone company, never through a browser, so
-// lib/shrinkImage can't: this does the same with the same steps and the same
-// limit (Settings → Pictures). A video passes through, and so does a picture
-// this can't open, or can't finish in time: a photo is never lost, or late,
-// over its size.
-import { bestUnder, cleanLimits, DEFAULT_LIMITS, LIGHT, LIMITS_FOLDER, limitsStamp, STEPS, type PhotoLimits } from "./photoLimits";
+// Server-only: the pictures the crew texts in, made small once they are on
+// their job and the answer is out. They come from the phone company, never
+// through a browser, so lib/shrinkImage can't: this does the same with the
+// same steps and the same limit (Settings → Pictures). After, not before: a
+// phone cuts one send into several texts a second apart, and each has to find
+// the others on the job at once. A picture is written over where it is, same
+// name and same kind, so nothing that lists it changes. A video, a scan, a
+// picture that moves, one this can't open and one there was no time for stay
+// as they came.
+import { MOVING, type Batch, type Db } from "./photoStore";
+import { bestUnder, cleanLimits, DEFAULT_LIMITS, LIGHT, LIMITS_FOLDER, limitsStamp, MB, STEPS, type PhotoLimits } from "./photoLimits";
 
 const env = (k: string) => process.env[k] || "";
-const WAIT_MS = 3_500; // (the phone company waits 15 seconds for the whole answer)
 
 // the numbers as Settings saved them; the usual ones when there are none, or they can't be read just now
 export async function limitsServer(): Promise<PhotoLimits> {
@@ -28,36 +31,69 @@ export async function limitsServer(): Promise<PhotoLimits> {
   } catch { return DEFAULT_LIMITS; }
 }
 
-export interface Media { bytes: ArrayBuffer; type: string; ext: string }
-// (loaded when the first picture comes in: a server without it still takes them, as they came)
-const tool = async () => (await import("sharp")).default;
-async function smaller(m: Media, cap: number): Promise<Media> {
+// (loaded when the first picture comes in: a server without it still takes them, as they came.
+// Its own cache would hold on to every picture it opened, a few hundred MB for a heavy one)
+const tool = async () => { const sharp = (await import("sharp")).default; sharp.cache(false); return sharp; };
+// one picture at a time, whichever text it came with: a small server has one processor and little memory
+let line: Promise<unknown> = Promise.resolve();
+const inTurn = <T>(draw: () => Promise<T>): Promise<T> => { const turn = line.then(draw, draw); line = turn.catch(() => null); return turn; };
+const KINDS: Record<string, string> = { jpeg: "image/jpeg", png: "image/png", webp: "image/webp" };
+// one picture under `cap` bytes, or as light as it got by `until`; null: it stays as it came
+async function smaller(bytes: ArrayBuffer, cap: number, until: number): Promise<{ bytes: ArrayBuffer; type: string } | null> {
+  if (Date.now() > until) return null;
   const sharp = await tool();
   // (some phones write JPEGs that bend the rules and still open everywhere: only one cut off halfway is left alone)
-  const open = () => sharp(m.bytes, { failOn: "truncated" });
-  const size = m.bytes.byteLength;
-  const { width = 0, height = 0, orientation = 1, format } = await open().metadata();
-  if (!width || !height) return m;
-  // (light already, and the right way up without a "turn me" mark a PDF would miss)
-  const inside = Math.max(width, height) <= STEPS[0].side, ready = (format === "jpeg" || format === "png") && orientation <= 1;
-  if (ready && inside && size < LIGHT && size <= cap) return m;
+  const open = () => sharp(bytes, { failOn: "truncated" });
+  const { width = 0, height = 0, orientation = 1, format = "", pages = 1 } = await open().metadata();
+  if (!width || !height || pages > 1 || !KINDS[format]) return null;
+  const size = bytes.byteLength, jpeg = format === "jpeg", inside = Math.max(width, height) <= STEPS[0].side;
+  // (a photo is kept light, and the right way up without a "turn me" mark a PDF would miss; a screenshot only has to be under the limit)
+  const upright = !jpeg || orientation <= 1;
+  if (size <= cap && upright && (!jpeg || (inside && size < LIGHT))) return null;
   const best = await bestUnder(cap, inside ? size : 0, async (side, q) => {
-    const b = await open().rotate().resize({ width: side, height: side, fit: "inside", withoutEnlargement: true })
-      .flatten({ background: "#ffffff" }).jpeg({ quality: Math.round(q * 100) }).toBuffer();
+    if (Date.now() > until) return null;
+    const pic = open().rotate().resize({ width: side, height: side, fit: "inside", withoutEnlargement: true });
+    const quality = Math.round(q * 100);
+    const b = await (jpeg ? pic.jpeg({ quality }) : format === "png" ? pic.png({ palette: true, quality, effort: 4 }) : pic.webp({ quality })).toBuffer();
     return { size: b.length, b };
   });
-  // (one that came lighter than any of these stays, unless it has to be turned upright or be a kind a PDF takes)
-  if (!best || (best.size >= size && ready)) return m;
+  if (!best || (best.size >= size && upright)) return null;
   const { b } = best;
-  return { bytes: b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer, type: "image/jpeg", ext: "jpg" };
+  return { bytes: b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer, type: KINDS[format] };
 }
-// one texted picture, under `cap` bytes whenever it can be
-export async function shrinkTexted(m: Media, cap: number): Promise<Media> {
-  if (/^video\//i.test(m.type) || !/^image\//i.test(m.type)) return m;
-  if (/gif/i.test(m.type) && m.bytes.byteLength <= cap) return m; // (a small one keeps moving)
-  let bell: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<Media>((r) => { bell = setTimeout(() => r(m), WAIT_MS); });
-  try { return await Promise.race([smaller(m, cap).catch(() => m), late]); } finally { clearTimeout(bell); }
+
+// Where each picture is now, by its name without the pile: a text right behind
+// it may have moved it to the other pile or to another job (AFTER, a job
+// number). Null: the list can't be read, or a move of it never ended.
+const plain = (name: string) => name.replace(/^(before|after|noaccess)_/i, "");
+async function whereNow(db: Db, rows: string): Promise<Map<string, string> | null> {
+  for (let i = 0; i < 40; i++) {
+    const got = await db.get<Batch>(`texted_photos?${rows}&select=photos,how`);
+    if (!got.ok) return null;
+    if (!got.rows.some((r) => r.how === MOVING)) return new Map(got.rows.flatMap((r) => (r.photos || []).map((p): [string, string] => [plain(p.name), p.path])));
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return null;
+}
+// The pictures of one text, as they came in, one after the other: the texts
+// that come in meanwhile go first. `rows`: the filter that finds the rows they
+// are written on. `until`: the time to stop drawing
+export async function shrinkTexted(db: Db, sent: { name: string; bytes: ArrayBuffer }[], rows: string, until: number): Promise<void> {
+  const cap = (await limitsServer()).each * MB;
+  for (const p of sent) {
+    try {
+      const small = await inTurn(() => smaller(p.bytes, cap, until));
+      for (let i = 0; small && i < 4; i++) {
+        const path = (await whereNow(db, rows))?.get(plain(p.name));
+        if (!path) break; // (taken away since, or not to be read just now)
+        const ok = await db.upload(path, small.bytes, small.type);
+        const now = (await whereNow(db, rows))?.get(plain(p.name)) || path;
+        // (moved while it was being written: the copy left behind goes, and the small one follows to where the picture is)
+        if (now !== path) await db.remove([path]);
+        else if (ok) break;
+      }
+    } catch { /* it stays as it came */ }
+  }
 }
 
 // can this server make pictures small? (Settings → System check asks)

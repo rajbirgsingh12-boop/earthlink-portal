@@ -806,8 +806,10 @@ const afterName = (d: string, k: string, bk: PriceItem[]): string | null => {
 
 const wordsOf = (t: string): string[] => ((t || "").toLowerCase().match(/[a-z0-9.]+/g) || []).map((w) => w.replace(/\.+$/, "").replace(/(.{3})s$/, "$1")).filter(Boolean);
 // a line of the list that still has the PO's words on it, not the list's name: "Paint bathroom" is the list's "Paint", and
-// says a room besides. ("Primer", with whatever comes after it, is never read as a painting order)
-const poWords = (it: JobLine, bk: PriceItem[], theirs: boolean): boolean => { const more = afterName(it.description, it.key as string, bk); return more === null || (theirs && it.key !== "primer" && more.search(ROOM_WORDS) >= 0); };
+// says a room besides. ("Primer", with whatever comes after it, is never read as a painting order. And after a name nobody
+// writes on a PO, "Apartment / basement door, supply & install (master bedroom)", a room is a note somebody added)
+const BY_THE_ROOM = ["plaster", "wall_repair", "popcorn", "sheetrock", "paint_sf"];
+const poWords = (it: JobLine, bk: PriceItem[], theirs: boolean): boolean => { const more = afterName(it.description, it.key as string, bk); return more === null || (theirs && BY_THE_ROOM.includes(it.key as string) && more.search(ROOM_WORDS) >= 0); };
 // words that don't tell one piece of work from another
 const SAYS_LITTLE = /^(?:repair|fix|replace|room|bath|bed|living|bathroom|bedroom|kitchen|hall|hallway|work|apartment|apt|unit)$/;
 // What "Price from list", and opening a job, read: the PO's words, and the
@@ -1187,7 +1189,7 @@ export function pricedSays(r: PricedJob, opening = false): string {
           : r.byFoot.length || r.waiting.length || r.covered.length ? "The rest already matches the price list."
             : `Already matching the price list. ${r.changed ? "Only the wording was brought up to date." : "Nothing to change."}`;
   const left = [
-    r.byFoot.length ? `Left for you: ${list(r.byFoot)}. That has one price for the piece or the room, not for the square foot, so put in how many there are and tap Price from list again, or type its price.` : "",
+    r.byFoot.length ? `Left for you: ${list(r.byFoot)}. That has one price for the piece or the room, not for the square foot. Set its unit to EACH or ROOM with how many there are and tap Price from list again, or type its price.` : "",
     r.covered.length ? `${list(r.covered)} ${r.covered.length === 1 ? "has" : "have"} no price of ${r.covered.length === 1 ? "its" : "their"} own: the HQS price on the job already covers that.` : "",
     r.waiting.length ? `Still needs a price from you: ${list(r.waiting)}.` : "",
     !opening && r.byHand ? `${r.byHand === 1 ? "A price" : `${r.byHand} prices`} typed by hand ${r.byHand === 1 ? "was" : "were"} left alone.` : "",
@@ -1332,6 +1334,11 @@ export function normalizeJobLines(items: JobLine[], text: string, bk: PriceItem[
   return { items: out, changed };
 }
 
+// the same rooms and the same surface, or one of the two doesn't say
+const samePlace = (a: string, b: string): boolean => [ROOM_WORDS, /\b(?:walls?|ceilings?|floors?)\b/gi].every((re) => {
+  const [x, y] = [a, b].map((t) => (t.match(re) || []).map((w) => w.toLowerCase().replace(/\s+|s$/g, "")));
+  return !x.length || !y.length || x.every((w) => y.includes(w)) || y.every((w) => x.includes(w));
+});
 // The lines a PO's read turns into: its rows as lines, and whatever the price
 // list already answers — plaster brings its primer and paint with it — filled
 // in, priced. A price the PO itself states is never touched: that one is the
@@ -1437,16 +1444,20 @@ export function linesFromPoRead(f: { desc: string; scope: string; rows: { descri
   // would bill more than the PO's own figure, so the office is told, in
   // words without money on them (notes are read by everyone)
   const warnings: string[] = [];
-  if (poPriced && Math.abs(lineSub - sub(seed)) > 0.5) warnings.push("The price list added to or priced work beyond the PO's own rows: check the lines against the PO before invoicing");
+  // (a row left at $1 beside them is no price of the PO's)
+  if (poPriced && Math.abs(lineSub - sub(seed.filter((it) => realPrice(it.unit_price)))) > 0.5) warnings.push("The price list added to or priced work beyond the PO's own rows: check the lines against the PO before invoicing");
   // each row of a PO is billed, and together they came to more than the whole of it reads as ("Paint bedroom", "Paint bedroom ceiling"): worth a look
-  const counted = rows.length > 1 && !poPriced ? priceLinesForTexts(said, { book: bk }) : [];
+  // (a 2 in the Qty box is the PO's own count, and no sign of that)
+  const counted = rows.length > 1 && !poPriced ? priceLinesForTexts(said, { book: bk }) : [], said1 = (it: JobLine): number => (rows.some((r) => Number(r.qty) > 1 && r.description === it.description) ? 1 : Number(it.qty) || 0);
   const twice = priced.find((it, i) => it.key && ["EACH", "ROOM"].includes(normUnit(it.unit)) && counted.some((l) => l.key === it.key) && priced.some((o, j) => j < i && o.key === it.key)
-    && sub(priced.filter((o) => o.key === it.key).map((o) => ({ ...o, unit_price: 1 }))) > (counted.find((l) => l.key === it.key)?.qty || 0));
+    && priced.filter((o) => o.key === it.key).reduce((n, o) => n + said1(o), 0) > (counted.find((l) => l.key === it.key)?.qty || 0))
+    // ("Plaster bathroom ceiling 40 sq ft", "Scrape and plaster bathroom ceiling 40 sq ft": the same feet in the same place)
+    || (poPriced ? undefined : priced.find((it, i) => it.key && normUnit(it.unit) === "SF" && Number(it.qty) > 1 && priced.some((o, j) => j < i && normUnit(o.unit) === "SF" && Number(o.qty) === Number(it.qty) && (o.key === it.key || [o, it].every((x) => ONE_PLASTER.includes(x.key || ""))) && samePlace(o.po || o.description, it.po || it.description))));
   if (twice) warnings.push(`Two rows of the PO may be the same work ("${noPeople(twice.description).replace(/\s+/g, " ").trim().slice(0, 60)}"): both are on the job, so check that before invoicing`);
   const newCabinet = theirs && priced.some((it) => it.key === "fb_cabinet");
   if (newCabinet && !priced.some((it) => /^hqs_kitchen_cabinet_/.test(it.key || "")) && said.some(partsApart))
     warnings.push("The PO names a cabinet's doors, drawers or pulls as well as a new cabinet: the new cabinet is on the job, so add the others by hand if they are another cabinet's");
-  if ([f.desc, f.scope, ...(theirs ? [inRows] : rows.map((r) => r.description))].some((x) => asksInsideDoor(newCabinet ? noCabinetDoor(askedFor(x || "")) : askedFor(x || ""))) && !priced.some((it) => isInsideDoor(it.key) || ((!realPrice(it.unit_price) || it.key?.startsWith("own:")) && asksInsideDoor(`${it.description} missing`))))
+  if ([f.desc, f.scope, ...(theirs ? [inRows] : rows.map((r) => r.description))].some((x) => asksInsideDoor(newCabinet ? noCabinetDoor(askedFor(x || "")) : askedFor(x || ""))) && !priced.some((it) => isInsideDoor(it.key) || ((!it.key || it.own || !realPrice(it.unit_price) || it.key.startsWith("own:")) && asksInsideDoor(`${it.description} missing`))))
     warnings.push("The PO asks for a door inside the apartment, and the price list has no line for it: add that one by hand");
   // a line of their own beside one of the sheet's that says the same thing may be the one job, twice
   // (a whole room's price has its walls and its ceiling in it)

@@ -94,7 +94,7 @@ export const inboxOf = (batchId: string) => `inbox/${batchId}/`;
 // other's files off the job's list. A batch another request is moving is
 // waited for and read again: what it holds then is what moves (often
 // nothing: it's where it should be already). Null: the batch is gone.
-const MOVING = "moving";
+export const MOVING = "moving";
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function claimBatch(db: Db, b: Batch): Promise<{ row: Batch; had: string | null | undefined } | null> {
   let cur: Batch = b;

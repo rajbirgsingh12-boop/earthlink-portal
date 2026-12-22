@@ -31,7 +31,8 @@ import { INVOICE_FLOOR, insertJob, subtotalOf, intakePoFile, claimInvoiceNo, noM
 import { COMPANY } from "@/lib/company";
 import { workLines, splitPaperwork, hasPaperwork, paperworkRepair, isBilled, exactTotal } from "@/lib/paperwork";
 import { useNumBuffer } from "@/lib/numBuffer";
-import { bigWords, fitPictures, fitsPdf, shrinkAll, shrinkImage } from "@/lib/shrinkImage";
+import { placeNames } from "@/lib/placeNames";
+import { bigWords, fitPictures, fitsPdf, overWhy, shrinkAll, shrinkImage } from "@/lib/shrinkImage";
 import { photoLimits } from "@/lib/photoLimitsSaved";
 import { MB, mbWords } from "@/lib/photoLimits";
 import { parsePactPoText, type PactPoFields, type PoItem } from "@/lib/parsePactPo";
@@ -266,10 +267,13 @@ export default function Pact() {
     // The list as it is saved comes back. With no signal to read it either, what
     // this save was changing goes back to what is saved (unless somebody is typing
     // on the job): left on the screen it would look saved, and typing it again
-    // would change nothing and save nothing
-    const back = stored.current[j.id];
-    if (!(await load(true)) && back && !beforeEdit.current[j.id]) {
-      const old = Object.fromEntries((Object.keys(p) as (keyof Job)[]).map((k) => [k, back[k]])) as Partial<Job>;
+    // would change nothing and save nothing. What was put on the job after this
+    // has a save of its own on the way, and stays on the screen
+    const back = stored.current[j.id], mine = Object.keys(p) as (keyof Job)[];
+    const since = () => { const page = jobsNow.current.find((x) => x.id === j.id); return mine.filter((k) => page && JSON.stringify(page[k]) !== JSON.stringify(p[k])).map((k) => [k, page?.[k]]); };
+    const newer = since(), read = await load(true);
+    if (read || (back && !beforeEdit.current[j.id])) {
+      const old = Object.fromEntries(read ? newer : [...mine.map((k) => [k, back[k]]), ...since()]) as Partial<Job>;
       setJobs((prev) => prev.map((x) => (x.id === j.id ? { ...x, ...old } : x)));
     }
     flash(upgradeHint(error.message));
@@ -433,6 +437,8 @@ export default function Pact() {
   // the job as the page has it right now, for an Undo tapped seconds later
   const jobsNow = useRef(jobs);
   jobsNow.current = jobs;
+  const busyNow = useRef(busy);
+  busyNow.current = busy;
   // a save still on its way to the database lands first
   const landed = (id: string): Promise<unknown> => Promise.allSettled([jobQueue.current[id], saving.current[id]]);
 
@@ -502,24 +508,35 @@ export default function Pact() {
   // Undo, seconds after "Price from list": the lines as they were, and the
   // job's total with them (it may have been typed by hand). What was changed
   // since, here or on the other admin's phone, is never written over: this
-  // looks at the job as it is saved now, not at this page's copy.
+  // looks at the job as it is saved now, and at what this page has on it. The
+  // boxes are off while it works, as they are for the button.
   const putBack = async (was: Job, wrote: Item[]) => {
-    await landed(was.id);
-    const { data: row } = await sb().from("pact_jobs").select("*").eq("id", was.id).single();
-    if (!row) { flashWithUndo("Couldn't read this job just now, so nothing was put back. Check your signal and try again.", () => putBack(was, wrote)); return; }
-    const now = row as Job;
-    if (beforeEdit.current[was.id] || !sameLines(itemsOf(now), wrote)) { flash("A line was changed after that, so the lines were left as they are now."); return; }
-    const sum = (its: Item[], pct: number) => exactTotal(workLines(its)) * (1 + pct / 100);
-    const rate = taxRate(was), total = Number(now.amount) || 0, asWas = Number(was.amount) || 0;
-    // (a total typed by hand comes back whatever the tax is now, unless another was typed since)
-    const typed = Math.abs(asWas - sum(itemsOf(was), rate)) > 0.01 && Math.abs(total - sum(wrote, taxRate(now))) <= 0.01;
-    // the tax or the total was changed since: the lines come back, and the total follows them
-    if (!typed && (taxRate(now) !== rate || (Math.abs(total - sum(wrote, rate)) > 0.005 && Math.abs(total - asWas) > 0.005))) { setItems(now, itemsOf(was), true); return; }
-    void inOrder(was.id, async () => {
-      const money: Partial<Job> = { amount: was.amount, ...(was.list_subtotal === undefined ? {} : { list_subtotal: was.list_subtotal }) };
-      written.current[was.id] = { ...(written.current[was.id] || {}), ...money };
-      await patch(now, { items: itemsOf(was), ...money });
-    }).catch(() => null).then(() => { if (!jobQueue.current[was.id]) delete written.current[was.id]; });
+    const free = !busyNow.current;
+    if (free) setBusy(true, `price:${was.id}`);
+    try {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+      await landed(was.id);
+      const { data: row } = await sb().from("pact_jobs").select("*").eq("id", was.id).single();
+      if (!row) { flashWithUndo("Couldn't read this job just now, so nothing was put back. Check your signal and try again.", () => putBack(was, wrote)); return; }
+      const now = row as Job, page = jobsNow.current.find((x) => x.id === was.id);
+      if (beforeEdit.current[was.id] || was.id in jobQueue.current || !sameLines(itemsOf(now), wrote) || (page && !sameLines(itemsOf(page), wrote))) { flash("A line was changed after that, so the lines were left as they are now."); return; }
+      const sum = (its: Item[], pct: number) => exactTotal(workLines(its)) * (1 + pct / 100);
+      const rate = taxRate(was), total = Number(now.amount) || 0, asWas = Number(was.amount) || 0;
+      // (a total typed by hand comes back whatever the tax is now, unless another was typed since)
+      const typed = Math.abs(asWas - sum(itemsOf(was), rate)) > 0.01 && Math.abs(total - sum(wrote, taxRate(now))) <= 0.01;
+      // the tax or the total was changed since: the lines come back, and the total follows them
+      const moved = !typed && (taxRate(now) !== rate || (Math.abs(total - sum(wrote, rate)) > 0.005 && Math.abs(total - asWas) > 0.005));
+      const follows = sum(itemsOf(was), taxRate(now)), own = Math.abs(total - sum(wrote, taxRate(now))) <= 0.01;
+      const amount = !moved ? was.amount : follows > 0 || own ? follows : now.amount;
+      const money: Partial<Job> = { amount, ...(was.list_subtotal === undefined ? {} : { list_subtotal: was.list_subtotal }) };
+      await inOrder(was.id, async () => {
+        written.current[was.id] = { ...(written.current[was.id] || {}), ...money };
+        await patch(now, { items: itemsOf(was), ...money });
+      });
+    } catch { /* the save says what went wrong */ } finally {
+      if (!jobQueue.current[was.id]) delete written.current[was.id];
+      if (free) setBusy(false);
+    }
   };
 
   // Opening a job pulls its CURRENT row before anything else happens — a page
@@ -639,15 +656,17 @@ export default function Pact() {
   // phone holds one small copy of each instead of several large ones. Together
   // they stay under `room` bytes: the PDF has to go through by email.
   // `ok` false: this browser can't read it, so the PDF can't hold it.
+  // With many of them it says how far it is (`say`; the callers clear it)
   type PdfPic = { a: { name: string; path: string }; file: File; ok: boolean };
-  const photosForPdf = async (list: { name: string; path: string }[], room: number): Promise<{ pics: PdfPic[]; missed: string[] }> => {
+  const photosForPdf = async (list: { name: string; path: string }[], room: number, say = true): Promise<{ pics: PdfPic[]; missed: string[] }> => {
     const pics: PdfPic[] = [];
     const missed: string[] = [];
     if (list.length === 0) return { pics, missed };
     const cap = (await photoLimits()).each * MB;
     const { data, error } = await sb().storage.from("docs").createSignedUrls(list.map((a) => a.path), 3600);
     if (error || !data) throw new Error(error?.message || "couldn't reach the photos");
-    for (const a of list) {
+    for (const [i, a] of list.entries()) {
+      if (say && list.length > 8) setProgress(`Adding the photos… ${i + 1} of ${list.length}`);
       const url = data.find((d) => d.path === a.path)?.signedUrl;
       const res = url ? await fetch(url).catch(() => null) : null;
       const raw = res && res.ok ? await res.blob().catch(() => null) : null;
@@ -666,8 +685,7 @@ export default function Pact() {
     names.length ? ` · ${names.length} ${what}${names.length === 1 ? "" : "s"} couldn't go in: ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}` : "";
   // "6.3 MB", or that it wouldn't go under the limit, and why. `own`: what the pages that aren't photos weigh
   const sizeWords = (bytes: number, limitMb: number, own = 0): string =>
-    bytes <= limitMb * MB ? mbWords(bytes)
-      : `${mbWords(bytes, true)}, over the ${limitMb} MB limit: ${own > (limitMb * MB) / 2 ? `the PO's own pages are ${mbWords(own)}` : "too many photos to go any smaller"}`;
+    bytes <= limitMb * MB ? mbWords(bytes) : `${mbWords(bytes, true)}, over the ${limitMb} MB limit: ${overWhy(limitMb * MB, "the PDFs on the job weigh", own)}`;
 
   // ---------- the job's photos as one PDF to send ----------
   const makePhotoPdf = async (j: Job) => {
@@ -698,7 +716,7 @@ export default function Pact() {
       flash(kept ? `Photos PDF saved (${pages}) · a copy is kept on the job${names}` : `Photos PDF downloaded (${pages}) · the copy couldn't be kept on the job${names}`);
     } catch (err) {
       flash(`Couldn't build the photos PDF (${err instanceof Error ? err.message.slice(0, 80) : "unknown"})`);
-    } finally { setBusy(false); }
+    } finally { setProgress(""); setBusy(false); }
   };
 
   // ---------- the proposal letter ----------
@@ -852,27 +870,26 @@ export default function Pact() {
     } finally { if (!quiet) setBusy(false); }
   };
 
-  const saveInvoiceFor = async (j0: Job, quiet = false): Promise<boolean> => {
+  // what it weighs and what couldn't go in, in words; null: it didn't build, and that is said here
+  const saveInvoiceFor = async (j0: Job): Promise<string | null> => {
     let j = j0;
-    if (!quiet) setBusy(true);
     try {
       const theOrg = await companyOrg();
-      if (!theOrg) { flash("Company details haven't loaded. Check your signal and try again."); return false; }
-      if (!hasLines(j)) { flash("Couldn't build the invoice: the job needs at least one priced work line"); return false; }
+      if (!theOrg) { flash("Company details haven't loaded. Check your signal and try again."); return null; }
+      if (!hasLines(j)) { flash("Couldn't build the invoice: the job needs at least one priced work line"); return null; }
       // the invoice number is given out the moment an invoice is built, if the
       // job has none yet — the same number the zip package carries later
       const no = await claimInvoiceNo(j.id, j.invoice_number);
       if (no !== (j.invoice_number || "")) { j = { ...j, invoice_number: no }; setJobs((prev) => prev.map((x) => (x.id === j.id ? { ...x, invoice_number: no } : x))); }
       const made = await buildPackageBytes(j, theOrg);
-      if (!made) { flash("Couldn't build the invoice: the job needs at least one priced work line"); return false; }
+      if (!made) { flash("Couldn't build the invoice: the job needs at least one priced work line"); return null; }
       saveBytes(made.bytes, invoiceFileName(j), "application/pdf");
       await keepOnJob(j, made.bytes, invoiceFileName(j), "application/pdf");
-      if (!quiet) flash(`Invoice saved (${sizeWords(made.bytes.length, made.limit, made.own)}). A copy is kept on the job.${leftOut(made.missed, "file")}`);
-      return true;
+      return `The invoice is ${sizeWords(made.bytes.length, made.limit, made.own)}${leftOut(made.missed, "file")}`;
     } catch (err) {
       flash(`Couldn't build the invoice (${err instanceof Error ? err.message.slice(0, 60) : "unknown"})`);
-      return false;
-    } finally { if (!quiet) setBusy(false); }
+      return null;
+    }
   };
 
   const saveBoth = async (j: Job) => {
@@ -880,12 +897,12 @@ export default function Pact() {
     try {
       const p = await saveProposalPdfFor(j, true);
       await new Promise((r) => setTimeout(r, 600)); // let the first download land
-      const i = await saveInvoiceFor(j, true);
+      const invoice = await saveInvoiceFor(j);
       // whatever actually happened is what gets said
-      if (p && i) flash("Proposal and invoice both saved");
+      if (p && invoice) flash(`Proposal and invoice both saved. ${invoice}`);
       else if (p) flash("Proposal saved. The invoice didn't build (see the message above).");
-      else if (i) flash("Invoice saved. The proposal didn't build.");
-    } finally { setBusy(false); }
+      else if (invoice) flash(`Invoice saved. The proposal didn't build. ${invoice}`);
+    } finally { setProgress(""); setBusy(false); }
   };
 
   // every proposal from a folder import, in one zip
@@ -1245,7 +1262,9 @@ export default function Pact() {
     if (persist && !canPrice) {
       const list = book?.items || PRICE_BOOK, had = beforeEdit.current[j.id] ?? itemsOf(j);
       const fixed = items.map((it, i) => {
-        const w = had[i]?.key === it.key ? had[i] : had.find((x) => x.key === it.key), n = Number(it.qty);
+        const n = Number(it.qty), twins = had.filter((x) => x.key === it.key && x.description === it.description);
+        // (with a line taken off or put back the others stand in new places: found by their words, and one put back is no count just typed)
+        const w = had.length !== items.length ? twins.find((x) => Number(x.qty) === n) || twins[0] : had[i]?.key === it.key ? had[i] : had.find((x) => x.key === it.key);
         if (!w || n <= ASK_ABOVE || n === Number(w.qty) || !soldByThePiece(it.key, list)) return it;
         const room = normUnit(it.unit || "") === "ROOM", what = it.description.split(/[,:;\n]/)[0].trim() || "This line";
         return window.confirm(`${what}: priced by the ${room ? "room" : "piece"}, not by the square foot. Are there really ${n} ${room ? "rooms" : "of them"}? Cancel puts back ${Number(w.qty) || 1}.`) ? it : { ...it, qty: Number(w.qty) || 1, unit: w.unit };
@@ -1360,17 +1379,22 @@ export default function Pact() {
     return upgradeHint(m, "Couldn't upload");
   };
   // `folder`: a pile's own folder on the job ("before/", "after/"), for the 📷 Before and After buttons.
-  // A file that won't go up is named and the rest carry on: what did go up is on the job
-  const attachFiles = async (j: Job, files: File[], folder = ""): Promise<{ name: string; path: string }[]> => {
-    if (files.length === 0) return [];
+  // A file that won't go up is named and the rest carry on: what did go up is on the job.
+  // `said`: the pictures as they were picked, to name one that is still over the limit, and what to say when all went well
+  const attachFiles = async (j: Job, list0: File[], folder = "", said?: { picked: File[]; cap: number; fine?: string }): Promise<{ name: string; path: string }[]> => {
+    if (list0.length === 0) return [];
     setBusy(true);
+    const dir = `pact/${j.id}/${folder}`;
+    const placed = await placeNames(list0, dir, ((jobs.find((x) => x.id === j.id) || j).attachments || []).map((a) => a.path));
+    const files = placed.map((x) => x.file);
     const added: { name: string; path: string }[] = [];
     const missed: string[] = [];
+    const went: number[] = [];
     let why = "";
-    for (const file of files) {
-      const path = `pact/${j.id}/${folder}${file.name}`;
-      // (over the storage's 50 MB a file: said before a long upload, not after it)
-      const { error } = file.size > 50 * 1024 * 1024 ? { error: { message: "too large" } } : await sb().storage.from("docs").upload(path, file, { upsert: true });
+    for (const [i, file] of files.entries()) {
+      const path = `${dir}${file.name}`;
+      // (over the storage's 50 MB a file: said before a long upload, not after it. A signal that drops is thrown, not answered)
+      const { error } = placed[i].there ? { error: null } : file.size > 50 * 1024 * 1024 ? { error: { message: "too large" } } : await sb().storage.from("docs").upload(path, file, { upsert: true }).catch((e: unknown) => ({ error: { message: String(e) } }));
       if (error) {
         missed.push(file.name);
         const w = upFail(file, error.message);
@@ -1378,10 +1402,12 @@ export default function Pact() {
         continue;
       }
       added.push({ name: file.name, path });
+      went.push(i);
     }
     // one file: why it didn't go up; several: which ones, then why
     const missedMsg = !missed.length ? "" : files.length === 1 ? why
       : `${missed.slice(0, 3).join(", ")}${missed.length > 3 ? ` and ${missed.length - 3} more` : ""} didn't go up. ${why}`;
+    const words = [missedMsg, said ? bigWords(went.map((i) => said.picked[i]), went.map((i) => files[i]), said.cap) : ""].filter(Boolean).join(" ") || said?.fine;
     if (added.length === 0) { setBusy(false); flash(missedMsg); return []; }
     // merge against the freshest row so multi-photo batches and other devices never lose files
     const { data: cur } = await sb().from("pact_jobs").select("attachments").eq("id", j.id).single();
@@ -1392,13 +1418,13 @@ export default function Pact() {
     if (e2) {
       // the list didn't take them: the new files come off storage again (a file already on the list was only replaced)
       const fresh = added.filter((a) => !existing.some((e) => e.path === a.path)).map((a) => a.path);
-      if (fresh.length) await sb().storage.from("docs").remove(fresh);
+      if (fresh.length) await sb().storage.from("docs").remove(fresh).catch(() => null);
       flash(`${upgradeHint(e2.message, "Couldn't save the file list")}${missedMsg ? ` ${missedMsg}` : ""}`);
     } else {
       setJobs((prev) => prev.map((x) => (x.id === j.id ? { ...x, attachments: list } : x)));
       setAttachJob((prev) => (prev && prev.id === j.id ? { ...prev, attachments: list } : prev));
       setMeasureJob((prev) => (prev && prev.id === j.id ? { ...prev, attachments: list } : prev));
-      if (missedMsg) flash(missedMsg);
+      if (words) flash(words);
     }
     setBusy(false);
     return e2 ? [] : added;
@@ -1449,13 +1475,7 @@ export default function Pact() {
         picked.push(f);
       }
       if (picked.length === 0) { flash("Nothing to attach in that: no pictures or documents found"); return; }
-      const out = await shrinkAll(picked, cap);
-      const got = await attachFiles(j, out);
-      // (one that didn't go up keeps its own message on screen)
-      if (got.length !== out.length) return;
-      const big = bigWords(picked, out, cap);
-      if (big) flash(big);
-      else if (zipped) flash(`${zipped} picture${zipped === 1 ? "" : "s"} unpacked from the zip and attached`);
+      await attachFiles(j, await shrinkAll(picked, cap), "", { picked, cap, fine: zipped ? `${zipped} picture${zipped === 1 ? "" : "s"} unpacked from the zip and attached` : "" });
     } finally { setBusy(false); }
   };
   const addPhotos = async (j: Job, files: File[], kind: "before" | "after") => {
@@ -1464,12 +1484,10 @@ export default function Pact() {
     // (a video goes up as it is; pictures are shrunk like camera shots)
     const cap = (await photoLimits()).each * MB;
     const shrunk = await shrinkAll(files, cap);
-    const got = await attachFiles(j, shrunk.map((f, i) => {
+    await attachFiles(j, shrunk.map((f, i) => {
       const ext = (f.name.match(/\.\w+$/) || [/^video\//i.test(f.type) ? ".mp4" : ".jpg"])[0];
       return new File([f], `${kind}_${stamp}${files.length > 1 ? `_${i + 1}` : ""}${ext}`, { type: f.type });
-    }), `${kind}/`);
-    const big = got.length === shrunk.length ? bigWords(files, shrunk, cap) : "";
-    if (big) flash(big);
+    }), `${kind}/`, { picked: files, cap });
   };
   // (the window opens on the tap itself: a phone blocks one opened after a wait)
   const openAttachment = async (path: string) => {
@@ -1563,7 +1581,7 @@ export default function Pact() {
     setBusy(true, "zip:inv");
     try {
       const files: Record<string, Uint8Array> = {};
-      const missed: string[] = [];
+      const missed: string[] = [], heavy: string[] = [];
       let done = 0;
       for (const j0 of folderResult.made) {
         setProgress(`Making invoices… ${++done} of ${folderResult.made.length}`);
@@ -1572,10 +1590,11 @@ export default function Pact() {
         const j1 = jobs.find((x) => x.id === j0.id) || j0;
         if (!hasLines(j1)) continue; // nothing to bill — no number spent on it
         const j = { ...j1, invoice_number: await claimInvoiceNo(j1.id, j1.invoice_number) };
-        const pack = await buildPackageBytes(j, theOrg);
+        const pack = await buildPackageBytes(j, theOrg, false);
         if (!pack) continue;
         const { bytes } = pack;
         missed.push(...pack.missed);
+        if (bytes.length > pack.limit * MB) heavy.push(`the one for PO ${j.po_number || j.job_number || ""} is ${sizeWords(bytes.length, pack.limit, pack.own)}`);
         let base = `invoice # ${j.invoice_number || ""} PO ${j.po_number || j.job_number || ""} ${[j.address, j.property_unit && `Apt ${j.property_unit}`].filter(Boolean).join(" ")}`
           .trim().replace(/[\\/:*?"<>|]/g, "-").replace(/\s{2,}/g, " ").slice(0, 110);
         let name = `${base}.pdf`;
@@ -1595,7 +1614,7 @@ export default function Pact() {
         a.href = url; a.download = fname; a.click();
         setTimeout(() => URL.revokeObjectURL(url), 60_000);
         await sb().from("pact_jobs").update({ invoice_sent: today() }).in("id", folderResult.made.map((j) => j.id));
-        flash(`${Object.keys(files).length} invoices downloaded in one zip${leftOut(missed, "file")}`);
+        flash(`${Object.keys(files).length} invoices downloaded in one zip${heavy.length ? ` · ${heavy[0]}${heavy.length > 1 ? ` (${heavy.length - 1} more are over it too)` : ""}` : ""}${leftOut(missed, "file")}`);
         setFolderResult(null);
         load();
       }
@@ -1610,7 +1629,7 @@ export default function Pact() {
   // it under the limit in Settings → Pictures. `missed`: what couldn't go in.
   // `own`: what the pages before the photos weigh
   type Package = { bytes: Uint8Array; missed: string[]; limit: number; own: number };
-  const buildPackageBytes = async (j: Job, org2: Org): Promise<Package | null> => {
+  const buildPackageBytes = async (j: Job, org2: Org, say = true): Promise<Package | null> => {
     const { PDFDocument, StandardFonts } = await import("pdf-lib");
     const items = cleanLineWording(workLines(itemsOf(j))).items.filter((it) => Number(it.qty) > 0 && it.description.trim());
     if (items.length === 0) return null;
@@ -1659,7 +1678,7 @@ export default function Pact() {
       const photos = (["before", "after"] as const).flatMap((kind) => atts.filter((x) => isImg(x.name) && pileOf(x) === kind));
       const own = photos.length ? (await pkg.save()).length : 0;
       const { pdfSafeText } = await import("@/lib/photoPdf");
-      const got = await photosForPdf(photos, limit * MB - own - photos.length * PIC_PAGE).catch(() => ({ pics: [], missed: photos.map((a) => a.name) }));
+      const got = await photosForPdf(photos, limit * MB - own - photos.length * PIC_PAGE, say).catch(() => ({ pics: [], missed: photos.map((a) => a.name) }));
       missed.push(...got.missed);
       for (const { a, file, ok } of got.pics) {
         try {
@@ -1722,6 +1741,7 @@ export default function Pact() {
     } catch {
       flash("Couldn't build the package");
     }
+    setProgress("");
     setBusy(false);
   };
 
@@ -2023,6 +2043,8 @@ export default function Pact() {
             }}>Done</button>}
             secondary={<button type="button" className="btn btn-ghost" disabled={busy} onClick={() => { setInvJob(null); buildPackage(j); }}>⬇ Invoice package (PDF)</button>}>
               <div className="mb-3 text-[13px] text-inksoft">{j.partner} · {j.address}{j.property_unit ? ` · Apt ${j.property_unit}` : ""}</div>
+              {/* (off while "Price from list" works, as on the job card) */}
+              <fieldset className="min-w-0" disabled={doing === `price:${j.id}`}>
               <div className="mb-3 grid grid-cols-2 gap-2.5 md:grid-cols-4">
                 <div><div className="section-label mb-1">Invoice #</div>
                   <input className="field" aria-label="Invoice #" value={j.invoice_number || ""} placeholder="when priced"
@@ -2042,6 +2064,7 @@ export default function Pact() {
               </div>
               <WorkLines items={items} canPrice bufferKey={`${j.id}:inv`}
                 onChange={(next) => setItems(j, next)} onCommit={(next) => commitLines(j, next)} flashWithUndo={flashWithUndo} />
+              </fieldset>
           </Modal>
         );
       })()}

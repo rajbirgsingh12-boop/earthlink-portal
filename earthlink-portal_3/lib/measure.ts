@@ -45,7 +45,7 @@ export const MAX_SQFT = 5000;         // no apartment wall is bigger; anything a
 
 // ---- the square-foot lines on a job ----
 export const SF_KEYS = ["plaster", "wall_repair", "popcorn", "sheetrock"];
-export interface SfLine { description: string; qty: number; unit: string; unit_price: number; key?: string; base?: string }
+export interface SfLine { description: string; qty: number; unit: string; unit_price: number; key?: string; base?: string; over?: string }
 // Painting and priming are priced by the room or by the apartment, never by
 // the square foot — and a PO that printed no unit can still land here as
 // "SF". Putting square feet on one of those would multiply an apartment

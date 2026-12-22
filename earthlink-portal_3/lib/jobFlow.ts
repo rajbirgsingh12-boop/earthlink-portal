@@ -22,6 +22,7 @@
 import { AFTER_HOW, atJob, jobName, langOf, longDay, ofJob, theJob } from "./crewText";
 import { asCount, isMediaName, mediaWords, type MediaCount } from "./media";
 import { isSfLine, roundSf, type SfLine } from "./measure";
+import { PARTNER_SHEET } from "./partnerSheet";
 import { normUnit } from "./priceBook";
 
 export type Stage = "before" | "after" | "done";
@@ -202,6 +203,9 @@ const NAME_BY_KEY: Record<string, string> = { plaster: "Plaster", wall_repair: "
 const isRoom = (it: SfLine) => normUnit(it.unit || "") === "ROOM" || it.key === "paint_sf" || it.key === "primer";
 const ownWords = (d: string): string[] =>
   [...new Set(norm(d).replace(/\(.*?\)/g, " ").replace(/[^a-z0-9 ]/g, " ").split(" ").filter((w) => w.length >= 4 && !STOP.has(w)))];
+// ("Bathroom ceiling: bubbling, chipping, cracking…" is the list's name for that line: only what is before the colon says which
+// one it is. In "Kitchen: replace broken floor tiles" the words are the PO's, and all of them count)
+const itsWords = (it: SfLine): string => { const name = PARTNER_SHEET.find((p) => p.key === it.key)?.description.split(":"); return name && name.length > 1 && it.description.startsWith(`${name[0]}:`) ? name[0] : it.description; };
 export function measureLines(items: SfLine[]): MeasureLine[] {
   return items.map((it, index) => {
     const sf = isSfLine(it);
@@ -213,7 +217,7 @@ export function measureLines(items: SfLine[]): MeasureLine[] {
       index, key, unit: (sf ? "SF" : room ? "ROOM" : "LF") as LineUnit, qty,
       has: qty > 1,   // the list's own lines start at 1 — that is the blank
       name: NAME_BY_KEY[key] || shortName(it.description),
-      words: [...(KEY_WORDS[key] || []), ...ownWords(/^(?:hqs|fb)_/.test(key) ? it.description.split(":")[0] : it.description)],
+      words: [...(KEY_WORDS[key] || []), ...ownWords(itsWords(it))],
     };
   }).filter((l): l is MeasureLine => !!l);
 }

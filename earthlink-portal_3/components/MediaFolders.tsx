@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { sb } from "@/lib/supabase";
 import { askFileName } from "@/lib/format";
 import { countOf, isMediaName, isVideoName, mediaWords, pileOf, PILE_LABEL, type Pile } from "@/lib/media";
-import { endingRight, fitPictures, shrinkImage } from "@/lib/shrinkImage";
+import { endingRight, fitPictures, overWhy, shrinkImage } from "@/lib/shrinkImage";
 import { photoLimits } from "@/lib/photoLimitsSaved";
 import { MB, mbWords } from "@/lib/photoLimits";
 import Modal from "@/components/Modal";
@@ -68,14 +68,13 @@ export default function MediaFolders({ items, canEdit, onDelete, zipName, flash 
     else { w?.close(); flash(`Couldn't open that ${isVideoName(a.name) ? "video" : "photo"}`); }
   };
   // the files, fetched one at a time and zipped on this phone, one folder per
-  // pile. Pictures are made small first (Settings → Pictures): a zip of only
-  // pictures ends under the limit for a file, so it goes through by email. A
-  // video stays as it is, so with one in it each picture only keeps to its own
-  // limit, and every file goes into the zip as it comes: once zipped it is
-  // handed to the browser as a piece of the zip (a Blob, which it can keep out
-  // of the page's memory) and let go, so a job of big videos never sits in the
-  // phone's memory all at once. Each link is signed just before its fetch: a
-  // long download never outlives its links
+  // pile. Pictures are made small first (Settings → Pictures), so the zip ends
+  // under the limit for a file and goes through by email. A video stays as it
+  // is, and the pictures fit into the room the videos leave. A video goes into
+  // the zip as it comes: once zipped it is handed to the browser as a piece of
+  // the zip (a Blob, which it can keep out of the page's memory) and let go, so
+  // a job of big videos never sits in the phone's memory all at once. Each link
+  // is signed just before its fetch: a long download never outlives its links
   const download = async (which: Pile | "all") => {
     if (zipping) return;
     const list = which === "all" ? ORDER.flatMap((p) => (piles.get(p) || []).map((a) => ({ a, p }))) : (piles.get(which) || []).map((a) => ({ a, p: which }));
@@ -86,7 +85,6 @@ export default function MediaFolders({ items, canEdit, onDelete, zipName, flash 
     setZipping(which);
     try {
       const limits = await photoLimits();
-      const videos = list.some(({ a }) => isVideoName(a.name));
       const { Zip, ZipPassThrough } = await import("fflate");
       const chunks: Uint8Array[] = [];
       const parts: Blob[] = [];
@@ -103,27 +101,25 @@ export default function MediaFolders({ items, canEdit, onDelete, zipName, flash 
         flush();
       };
       const pics: { p: Pile; file: File }[] = [];
-      let missed = 0;
+      let missed = 0, film = 0; // (what the videos weigh)
       for (const { a, p } of list) {
         const url = (await sb().storage.from("docs").createSignedUrl(a.path, 600).catch(() => null))?.data?.signedUrl;
         const res = url ? await fetch(url).catch(() => null) : null;
         // (a video cut off halfway by a bad signal is missed, like one never reached)
         const bytes = res && res.ok ? await res.arrayBuffer().catch(() => null) : null;
         if (!bytes) { missed += 1; continue; }
-        if (isVideoName(a.name)) { put(p, a.name, bytes); continue; }
-        const file = await endingRight(await shrinkImage(new File([bytes], a.name, { type: res?.headers.get("content-type") || "" }), { cap: limits.each * MB }));
-        if (videos) put(p, file.name, await file.arrayBuffer());
-        else pics.push({ p, file });
+        if (isVideoName(a.name)) { film += bytes.byteLength; put(p, a.name, bytes); continue; }
+        pics.push({ p, file: await endingRight(await shrinkImage(new File([bytes], a.name, { type: res?.headers.get("content-type") || "" }), { cap: limits.each * MB })) });
       }
       // (a few hundred bytes a picture for the zip's own list of names)
-      const small = await fitPictures(pics.map((x) => x.file), limits.file * MB - pics.length * 400);
+      const small = await fitPictures(pics.map((x) => x.file), limits.file * MB - film - list.length * 400);
       for (const [i, file] of small.entries()) put(pics[i].p, file.name, await file.arrayBuffer());
       if (!names.size) { flash("Couldn't reach the photos. Check your signal and try again."); return; }
       zip.end();
       flush();
       const whole = new Blob(parts, { type: "application/zip" });
       const over = whole.size > limits.file * MB;
-      const size = `${mbWords(whole.size, over)}${!over ? "" : videos ? ", videos stay full size" : `, over the ${limits.file} MB limit: too many photos to go any smaller`}`;
+      const size = `${mbWords(whole.size, over)}${over ? `, over the ${limits.file} MB limit: ${overWhy(limits.file * MB, "the videos weigh", film, small, limits.each * MB)}` : ""}`;
       const href = URL.createObjectURL(whole);
       const link = document.createElement("a");
       link.href = href; link.download = fname; link.click();

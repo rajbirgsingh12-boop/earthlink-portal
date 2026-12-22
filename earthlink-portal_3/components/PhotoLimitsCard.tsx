@@ -32,7 +32,8 @@ export default function PhotoLimitsCard({ flash }: { flash: (m: string) => void 
       <span className="min-w-0"><span className="block text-[14px] font-semibold">{label}</span><span className="block text-[12px] text-inksoft">{hint}</span></span>
       <span className="flex shrink-0 items-center gap-1.5 text-[13px]">
         <input id={`pics-${k}`} className="field w-20 px-2 py-2 text-right font-mono" inputMode="decimal" autoComplete="off" disabled={!saved || saving}
-          placeholder={String(DEFAULT_LIMITS[k])} value={draft[k]} onChange={(ev) => setDraft({ ...draft, [k]: ev.target.value })} />MB
+          placeholder={String(DEFAULT_LIMITS[k])} value={draft[k]} onChange={(ev) => setDraft({ ...draft, [k]: ev.target.value })}
+          onBlur={() => { if (saved && draft[k].trim() && !(parseFloat(draft[k].replace(",", ".")) > 0)) setDraft({ ...draft, [k]: String(saved[k]) }); }} />MB
       </span>
     </label>
   );

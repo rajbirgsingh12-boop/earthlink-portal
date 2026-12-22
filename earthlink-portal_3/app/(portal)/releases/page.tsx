@@ -715,10 +715,12 @@ export default function Releases() {
     const went: number[] = [];
     let why = "";
     for (const [i, file] of files.entries()) {
+      if (placed[i].twin && added.some((a) => a.path === `${r.id}/${file.name}`)) continue; // (picked twice: once is enough)
       const up = placed[i].there ? { name: file.name, path: `${r.id}/${file.name}` } : await uploadAttachment(r, file);
-      if ("why" in up) { missed.push(file.name); if (!why || /too big/.test(up.why)) why = up.why; continue; } // (too big says so over a bad signal)
+      if ("why" in up) { if (!missed.includes(file.name)) missed.push(file.name); if (!why || /too big/.test(up.why)) why = up.why; continue; } // (too big says so over a bad signal)
       added.push(up);
       went.push(i);
+      if (missed.includes(file.name)) missed.splice(missed.indexOf(file.name), 1); // (its twin got through)
     }
     // one file: why it didn't go up; several: which ones, then why
     const missedMsg = !missed.length ? "" : files.length === 1 ? why

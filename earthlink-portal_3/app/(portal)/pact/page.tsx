@@ -121,7 +121,7 @@ export default function Pact() {
   const busyOn = (key: string) => ({ "aria-busy": doing === key || undefined, disabled: busy });
   // the first fetch: skeleton rows until it answers, the empty words only after
   const [loaded, setLoaded] = useState(false);
-  const { msg, flash, progress, setProgress, action, flashWithUndo } = useFlash();
+  const { msg, flash, progress, setProgress, action, flashWithUndo, dismiss } = useFlash();
   const fileRef = useRef<HTMLInputElement>(null);
   // one camera input serves every job card — snapPhotos aims it first
   const photoRef = useRef<HTMLInputElement>(null);
@@ -658,7 +658,7 @@ export default function Pact() {
   // `ok` false: this browser can't read it, so the PDF can't hold it.
   // With many of them it says how far it is (`say`; the callers clear it)
   type PdfPic = { a: { name: string; path: string }; file: File; ok: boolean };
-  const photosForPdf = async (list: { name: string; path: string }[], room: number, say = true): Promise<{ pics: PdfPic[]; missed: string[] }> => {
+  const photosForPdf = async (list: { name: string; path: string }[], room: number, limit: number, say = true): Promise<{ pics: PdfPic[]; missed: string[] }> => {
     const pics: PdfPic[] = [];
     const missed: string[] = [];
     if (list.length === 0) return { pics, missed };
@@ -675,7 +675,7 @@ export default function Pact() {
       pics.push({ a, file, ok: await fitsPdf(file) });
     }
     const able = pics.filter((p) => p.ok);
-    (await fitPictures(able.map((p) => p.file), room)).forEach((file, i) => { able[i].file = file; });
+    (await fitPictures(able.map((p) => p.file), room, limit)).forEach((file, i) => { able[i].file = file; });
     return { pics, missed };
   };
   // what a picture's page adds to a PDF beside the picture itself
@@ -699,7 +699,7 @@ export default function Pact() {
       const limit = (await photoLimits()).file;
       // (what the page with the job and the logo takes comes off the room for the photos)
       const bare = (await buildPhotoPdf(job, [], logo)).bytes.length;
-      const { pics, missed } = await photosForPdf(imgs, limit * MB - bare - imgs.length * PIC_PAGE);
+      const { pics, missed } = await photosForPdf(imgs, limit * MB - bare - imgs.length * PIC_PAGE, limit * MB);
       if (pics.length === 0) throw new Error("none of the photos would download");
       const photos: { name: string; bytes: Uint8Array; type?: string }[] = [];
       for (const p of pics) photos.push({ name: p.a.name, bytes: new Uint8Array(await p.file.arrayBuffer()), type: p.file.type || undefined });
@@ -1380,8 +1380,8 @@ export default function Pact() {
   };
   // `folder`: a pile's own folder on the job ("before/", "after/"), for the 📷 Before and After buttons.
   // A file that won't go up is named and the rest carry on: what did go up is on the job.
-  // `said`: the pictures as they were picked, to name one that is still over the limit, and what to say when all went well
-  const attachFiles = async (j: Job, list0: File[], folder = "", said?: { picked: File[]; cap: number; fine?: string }): Promise<{ name: string; path: string }[]> => {
+  // `said`: the pictures as they were picked, to name one that is still over the limit, and what to say of the ones that went, when all is well
+  const attachFiles = async (j: Job, list0: File[], folder = "", said?: { picked: File[]; cap: number; fine?: (went: File[]) => string }): Promise<{ name: string; path: string }[]> => {
     if (list0.length === 0) return [];
     setBusy(true);
     const dir = `pact/${j.id}/${folder}`;
@@ -1393,21 +1393,23 @@ export default function Pact() {
     let why = "";
     for (const [i, file] of files.entries()) {
       const path = `${dir}${file.name}`;
+      if (placed[i].twin && added.some((a) => a.path === path)) continue; // (picked twice, in a zip and beside it: once is enough)
       // (over the storage's 50 MB a file: said before a long upload, not after it. A signal that drops is thrown, not answered)
       const { error } = placed[i].there ? { error: null } : file.size > 50 * 1024 * 1024 ? { error: { message: "too large" } } : await sb().storage.from("docs").upload(path, file, { upsert: true }).catch((e: unknown) => ({ error: { message: String(e) } }));
       if (error) {
-        missed.push(file.name);
+        if (!missed.includes(file.name)) missed.push(file.name);
         const w = upFail(file, error.message);
         if (!why || /too big/.test(w)) why = w; // a file too big says so over a bad signal
         continue;
       }
       added.push({ name: file.name, path });
       went.push(i);
+      if (missed.includes(file.name)) missed.splice(missed.indexOf(file.name), 1); // (its twin got through)
     }
     // one file: why it didn't go up; several: which ones, then why
     const missedMsg = !missed.length ? "" : files.length === 1 ? why
       : `${missed.slice(0, 3).join(", ")}${missed.length > 3 ? ` and ${missed.length - 3} more` : ""} didn't go up. ${why}`;
-    const words = [missedMsg, said ? bigWords(went.map((i) => said.picked[i]), went.map((i) => files[i]), said.cap) : ""].filter(Boolean).join(" ") || said?.fine;
+    const words = [missedMsg, said ? bigWords(went.map((i) => said.picked[i]), went.map((i) => files[i]), said.cap) : ""].filter(Boolean).join(" ") || said?.fine?.(went.map((i) => said.picked[i]));
     if (added.length === 0) { setBusy(false); flash(missedMsg); return []; }
     // merge against the freshest row so multi-photo batches and other devices never lose files
     const { data: cur } = await sb().from("pact_jobs").select("attachments").eq("id", j.id).single();
@@ -1455,8 +1457,7 @@ export default function Pact() {
     setBusy(true, "upload");
     try {
       const cap = (await photoLimits()).each * MB;
-      const picked: File[] = [];
-      let zipped = 0;
+      const picked: File[] = [], zipped = new Set<File>();
       for (const f of files) {
         if (/\.zip$/i.test(f.name)) {
           try {
@@ -1466,8 +1467,8 @@ export default function Pact() {
               const base = name.split("/").pop() || "";
               if (!base || !isImg(base) || bytes.length === 0) continue; // folders, junk, non-pictures
               const ab = new ArrayBuffer(bytes.byteLength); new Uint8Array(ab).set(bytes);
-              picked.push(new File([ab], base, { type: /png$/i.test(base) ? "image/png" : "image/jpeg" }));
-              zipped += 1;
+              const pic = new File([ab], base, { type: /png$/i.test(base) ? "image/png" : "image/jpeg" });
+              picked.push(pic); zipped.add(pic);
             }
           } catch { flash(`${f.name} isn't a zip this phone can open`); }
           continue;
@@ -1475,7 +1476,7 @@ export default function Pact() {
         picked.push(f);
       }
       if (picked.length === 0) { flash("Nothing to attach in that: no pictures or documents found"); return; }
-      await attachFiles(j, await shrinkAll(picked, cap), "", { picked, cap, fine: zipped ? `${zipped} picture${zipped === 1 ? "" : "s"} unpacked from the zip and attached` : "" });
+      await attachFiles(j, await shrinkAll(picked, cap), "", { picked, cap, fine: (went) => { const n = went.filter((f) => zipped.has(f)).length; return n ? `${n} picture${n === 1 ? "" : "s"} unpacked from the zip and attached` : ""; } });
     } finally { setBusy(false); }
   };
   const addPhotos = async (j: Job, files: File[], kind: "before" | "after") => {
@@ -1678,7 +1679,7 @@ export default function Pact() {
       const photos = (["before", "after"] as const).flatMap((kind) => atts.filter((x) => isImg(x.name) && pileOf(x) === kind));
       const own = photos.length ? (await pkg.save()).length : 0;
       const { pdfSafeText } = await import("@/lib/photoPdf");
-      const got = await photosForPdf(photos, limit * MB - own - photos.length * PIC_PAGE, say).catch(() => ({ pics: [], missed: photos.map((a) => a.name) }));
+      const got = await photosForPdf(photos, limit * MB - own - photos.length * PIC_PAGE, limit * MB, say).catch(() => ({ pics: [], missed: photos.map((a) => a.name) }));
       missed.push(...got.missed);
       for (const { a, file, ok } of got.pics) {
         try {
@@ -1720,18 +1721,19 @@ export default function Pact() {
     if (!theOrg) { flash("Company details haven't loaded. Check your signal and try again."); return; }
     setBusy(true);
     try {
-      if (!hasLines(j)) { flash("Fill in the invoice lines first (open the job → Papers → Edit invoice)"); setBusy(false); return; }
+      if (!hasLines(j)) { flash("Fill in the invoice lines first (open the job → Papers → Edit invoice)"); return; }
       // the invoice number is given out the moment an invoice is built, if the job has none yet
       const no = await claimInvoiceNo(j.id, j.invoice_number);
       if (no !== (j.invoice_number || "")) { j = { ...j, invoice_number: no }; setJobs((prev) => prev.map((x) => (x.id === j.id ? { ...x, invoice_number: no } : x))); }
       const made = await buildPackageBytes(j, theOrg);
-      if (!made) { flash("Fill in the invoice lines first (open the job → Papers → Edit invoice)"); setBusy(false); return; }
+      if (!made) { flash("Fill in the invoice lines first (open the job → Papers → Edit invoice)"); return; }
       const out = made.bytes;
       const blob = new Blob([out.buffer as ArrayBuffer], { type: "application/pdf" });
       const url = URL.createObjectURL(blob);
       const aEl = document.createElement("a");
+      setProgress(""); // (every photo is in: the name is asked with nothing left on the screen)
       const fname = askFileName(invoiceFileName(j));
-      if (!fname) { URL.revokeObjectURL(url); setBusy(false); return; }
+      if (!fname) { URL.revokeObjectURL(url); return; }
       aEl.href = url; aEl.download = fname; aEl.click();
       await keepOnJob(j, out, invoiceFileName(j), "application/pdf");
       // revoking right away can abort the download on iPhone — give it a minute
@@ -1740,9 +1742,7 @@ export default function Pact() {
       flash(`Package downloaded: invoice, PO and photos in one PDF (${sizeWords(out.length, made.limit, made.own)})${leftOut(made.missed, "file")}`);
     } catch {
       flash("Couldn't build the package");
-    }
-    setProgress("");
-    setBusy(false);
+    } finally { setProgress(""); setBusy(false); }
   };
 
   const live = jobs.filter((j) => !j.canceled);
@@ -2197,7 +2197,7 @@ export default function Pact() {
       <input ref={photoRef} type="file" accept="image/*,video/*" multiple className="hidden"
         onChange={(e) => { const fs = Array.from(e.target.files || []); const t = photoTarget; const j = t ? jobs.find((x) => x.id === t.id) : null; if (fs.length && t && j) addPhotos(j, fs, t.kind); e.target.value = ""; }} />
 
-      <Toast msg={msg} progress={progress} action={action} />
+      <Toast msg={msg} progress={progress} action={action} onDismiss={dismiss} />
       {busy && <div className="busy-bar" aria-busy="true" aria-label="Working" />}
     </div>
   );

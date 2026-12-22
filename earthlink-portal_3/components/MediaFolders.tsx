@@ -112,7 +112,7 @@ export default function MediaFolders({ items, canEdit, onDelete, zipName, flash 
         pics.push({ p, file: await endingRight(await shrinkImage(new File([bytes], a.name, { type: res?.headers.get("content-type") || "" }), { cap: limits.each * MB })) });
       }
       // (a few hundred bytes a picture for the zip's own list of names)
-      const small = await fitPictures(pics.map((x) => x.file), limits.file * MB - film - list.length * 400);
+      const small = await fitPictures(pics.map((x) => x.file), limits.file * MB - film - list.length * 400, limits.file * MB);
       for (const [i, file] of small.entries()) put(pics[i].p, file.name, await file.arrayBuffer());
       if (!names.size) { flash("Couldn't reach the photos. Check your signal and try again."); return; }
       zip.end();

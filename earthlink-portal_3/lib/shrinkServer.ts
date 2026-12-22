@@ -7,7 +7,7 @@
 // name and same kind, so nothing that lists it changes. A video, a scan, a
 // picture that moves, one this can't open and one there was no time for stay
 // as they came.
-import { MOVING, type Batch, type Db } from "./photoStore";
+import { MOVING, type Batch, type Db, type Photo } from "./photoStore";
 import { bestUnder, cleanLimits, DEFAULT_LIMITS, LIGHT, LIMITS_FOLDER, limitsStamp, MB, STEPS, type PhotoLimits } from "./photoLimits";
 
 const env = (k: string) => process.env[k] || "";
@@ -62,33 +62,41 @@ async function smaller(bytes: ArrayBuffer, cap: number, until: number): Promise<
   return { bytes: b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer, type: KINDS[format] };
 }
 
-// Where each picture is now, by its name without the pile: a text right behind
-// it may have moved it to the other pile or to another job (AFTER, a job
-// number). Null: the list can't be read, or a move of it never ended.
+// Where a picture is now: a text right behind it may have moved it to the other
+// pile or to another job (AFTER, a job number). "": thrown away, or taken off its
+// job. Null: that can't be read just now, or a move of it never ended.
+export interface Texted { name: string; path: string; bytes: ArrayBuffer }     // path: where it was stored when it came in
 const plain = (name: string) => name.replace(/^(before|after|noaccess)_/i, "");
-async function whereNow(db: Db, rows: string): Promise<Map<string, string> | null> {
+async function whereNow(db: Db, rows: string, p: Texted): Promise<string | null> {
+  const has = (r: Batch) => (r.photos || []).filter((x) => plain(x.name) === plain(p.name)).pop()?.path;
   for (let i = 0; i < 40; i++) {
-    const got = await db.get<Batch>(`texted_photos?${rows}&select=photos,how`);
+    const got = await db.get<Batch>(`texted_photos?${rows}&select=photos,how,status`);
     if (!got.ok) return null;
-    if (!got.rows.some((r) => r.how === MOVING)) return new Map(got.rows.flatMap((r) => (r.photos || []).map((p): [string, string] => [plain(p.name), p.path])));
-    await new Promise((r) => setTimeout(r, 250));
+    if (got.rows.some((r) => r.how === MOVING)) { await new Promise((r) => setTimeout(r, 250)); continue; }
+    const on = got.rows.filter((r) => r.status !== "gone").map(has).filter(Boolean).pop();
+    if (on && /^inbox\//.test(on)) return on;
+    if (!on && (/^inbox\//.test(p.path) || got.rows.some((r) => r.status === "gone" && has(r)))) return "";
+    // on a job: only as long as the job has it too. (A second text about a door that was reported already is on the job, and on no row)
+    const path = on || p.path, [, pact, rel] = path.match(/^(?:pact\/([^/]+)|([^/]+))\//) || [];
+    const job = await db.get<{ attachments?: Photo[] | null }>(`${pact ? "pact_jobs" : "releases"}?id=eq.${pact || rel}&select=attachments`);
+    return !job.ok ? null : (job.rows[0]?.attachments || []).some((x) => x?.path === path) ? path : "";
   }
   return null;
 }
 // The pictures of one text, as they came in, one after the other: the texts
 // that come in meanwhile go first. `rows`: the filter that finds the rows they
 // are written on. `until`: the time to stop drawing
-export async function shrinkTexted(db: Db, sent: { name: string; bytes: ArrayBuffer }[], rows: string, until: number): Promise<void> {
+export async function shrinkTexted(db: Db, sent: Texted[], rows: string, until: number): Promise<void> {
   const cap = (await limitsServer()).each * MB;
   for (const p of sent) {
     try {
       const small = await inTurn(() => smaller(p.bytes, cap, until));
       for (let i = 0; small && i < 4; i++) {
-        const path = (await whereNow(db, rows))?.get(plain(p.name));
+        const path = await whereNow(db, rows, p);
         if (!path) break; // (taken away since, or not to be read just now)
         const ok = await db.upload(path, small.bytes, small.type);
-        const now = (await whereNow(db, rows))?.get(plain(p.name)) || path;
-        // (moved while it was being written: the copy left behind goes, and the small one follows to where the picture is)
+        const now = (await whereNow(db, rows, p)) ?? path;
+        // (moved or thrown away while it was being written: the copy left behind goes, and the small one follows to where the picture is)
         if (now !== path) await db.remove([path]);
         else if (ok) break;
       }

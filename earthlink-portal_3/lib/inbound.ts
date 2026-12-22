@@ -36,7 +36,7 @@ import {
 import { AFTER_HOW, atJob, jobName, langOf } from "@/lib/crewText";
 import { addWorkDays, currentWorkDay, workDaysOf } from "@/lib/workDays";
 import { bookPrice } from "@/lib/priceServer";
-import { shrinkTexted } from "@/lib/shrinkServer";
+import { shrinkTexted, type Texted } from "@/lib/shrinkServer";
 import { roomsIn } from "@/lib/priceBook";
 import { byTheWall } from "@/lib/partnerSheet";
 import { workLines, paperworkRepair } from "@/lib/paperwork";
@@ -1160,7 +1160,7 @@ export async function handleInbound(db: Db, inb: Inbound, seen: Seen): Promise<s
     if (sent.length) waitUntil(shrinkTexted(db, sent, `or=(${rows.join(",")})`, at + 40_000));
   }
 }
-interface Stored { name: string; bytes: ArrayBuffer; row?: string }
+interface Stored extends Texted { row?: string }
 async function takeIn(db: Db, inb: Inbound, seen: Seen, sent: Stored[]): Promise<string | undefined> {
   const { from, body, sid, photos, other } = inb;
   const now = new Date();
@@ -1510,7 +1510,7 @@ async function takeIn(db: Db, inb: Inbound, seen: Seen, sent: Stored[]): Promise
     if (!got) return null;
     const name = photoName(kind, now, (emp?.name || "").trim().split(/\s+/)[0] || "", sid, i, photos.length, m.ext);
     if (!(await db.upload(dir + name, got.bytes, got.type || m.type))) return null;
-    if (!/^video\//i.test(m.type)) sent.push({ name, bytes: got.bytes, row });
+    if (!/^video\//i.test(m.type)) sent.push({ name, path: dir + name, bytes: got.bytes, row });
     return { name, path: dir + name };
   }))).filter((p): p is Photo => !!p);
   // their jobs (two weeks either side of today), and today's

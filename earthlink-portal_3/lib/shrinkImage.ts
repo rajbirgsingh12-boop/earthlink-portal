@@ -96,10 +96,11 @@ export async function shrinkAll(files: File[], cap: number): Promise<File[]> {
 
 // Pictures going into one file: together under `room` bytes. The light ones are
 // left as they are, the heavy ones go further down. One that won't (this
-// browser can't open it) takes its room from the others. When they can't be
-// brought under it (a PO whose own pages fill the file), making the photos worse
-// would not help, and they stay as they are.
-export async function fitPictures(files: File[], room: number): Promise<File[]> {
+// browser can't open it) takes its room from the others. When what is in the
+// file besides them is most of the `limit` (a PO whose own pages fill it), making
+// the photos worse would not help, and they stay as they are. When they are just
+// too many, they come out as small as they go.
+export async function fitPictures(files: File[], room: number, limit: number): Promise<File[]> {
   const out = [...files];
   const stuck = new Set<number>();
   for (let pass = 0; pass < 6; pass++) {
@@ -114,7 +115,7 @@ export async function fitPictures(files: File[], room: number): Promise<File[]> 
       if (out[i].size > cap) stuck.add(i);
     }
   }
-  return out.reduce((n, f) => n + f.size, 0) <= room ? out : files;
+  return room >= limit / 2 || out.reduce((n, f) => n + f.size, 0) <= room ? out : files;
 }
 // Why a file is over the limit all the same: what is in it besides photos (`others`, "the videos weigh"), pictures this
 // device can't open to make them smaller, or just how many photos there are

@@ -217,8 +217,10 @@ export async function holdBatch(db: Db, b0: Batch, how: string): Promise<number>
 export async function dropBatch(db: Db, b: Batch): Promise<boolean> {
   if (b.status !== "held") return false;
   const paths = (Array.isArray(b.photos) ? b.photos : []).map((p) => p?.path).filter((p): p is string => !!p && p.startsWith("inbox/"));
+  // (said first: one of them being made small just now is not written back after it is thrown away)
+  if (!(await db.patch(`texted_photos?id=eq.${b.id}`, { status: "gone" }))) return false;
   await db.remove(paths);
-  return db.patch(`texted_photos?id=eq.${b.id}`, { status: "gone" });
+  return true;
 }
 
 // Is a photo texted back going anywhere? The company number sends texts, the

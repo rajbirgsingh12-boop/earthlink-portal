@@ -998,13 +998,13 @@ const DRY = /\b(?:after|from|by|due\s+to|because\s+of|caused\s+by|no|old|past|pr
 // ---- one text: its things, and on an HQS job its walls, ceilings and rooms ----
 interface Entry { n: number; wall?: { n: number; key: string }; ceiling?: string; leak?: string; whole?: boolean; full?: boolean; said?: number[] }   // said: the sentences that name its walls or ceiling
 const TWO_DETECTORS = "hqs_detector_battery hqs_detector";
-interface OneText { asked: Set<string>; two: Set<string>; mends: boolean; counts: Map<string, Map<string, number>>; rooms: Map<string, Entry>; rest: string; flat: boolean; named: Named; wet: number; wetIn: Map<string, number>; painted: boolean; place: boolean; left: Left[]; beside: Set<string> }
+interface OneText { asked: Set<string>; two: Set<string>; mends: boolean; counts: Map<string, Map<string, number>>; rooms: Map<string, Entry>; rest: string; flat: boolean; named: Named; wet: number; wetIn: Map<string, number>; painted: boolean; place: boolean; left: Left[]; beside: Set<string>; t: string; trim: Trim[] }
 const OFF = "off";
 const ONTO = new RegExp(`^\\s*(?:'s\\s*)?(?:\\d\\s+|the\\s+)?(?:(?:heat\\w*|steam|water|riser|hot|cold|medicine|linen|base|wood\\w*|metal)\\s+)*(?:${THING}|${SURFACE})`), ONTO_ONLY = new RegExp(`^\\s*(?:[(:]\\s*(?:(?:\\d|one|two|three|four|the|only)\\s+)*${SURFACE}|,\\s*(?:(?:\\d|one|two|three|four|only|just)\\s+)+${SURFACE}|,\\s*${SURFACE}\\s+only\\b)`);
 // Work with no line on the sheet: "replace toilet", "kitchen outlet not
 // working". It comes back in its own words, so it can go on the job at no price
 // instead of dropping out of sight beside the lines that have one.
-export interface Left { what: string; noun: string; room: string; at?: [number, number]; held?: boolean }      // held: no list is to price it
+export interface Left { what: string; noun: string; room: string; at?: [number, number]; held?: boolean; trim?: boolean }      // held: no list is to price it. trim: painting that waits for a person
 const ROOM_NAME: Record<Room, string> = { bath: "Bathroom", kitchen: "Kitchen", bed: "Bedroom", living: "Living room", hall: "Hallway" };
 const IS_THE_FRONT = /\b(?:front|entrance|entry|apartment|apt|main|unit|building|lobby|basement|exit)\s+$/;
 const AT_THE = new RegExp(`\\b(?:on|off|in|inside|from|to|at)\\s+(?:(?:the|a|an|his|her|their)\\s+|${ROOM_SRC}\\s+)*$`);
@@ -1058,6 +1058,15 @@ const onlyAThing = (sentence: string): boolean => {
   // ("bathroom: closet door missing, peeling paint": what is missing says nothing about the paint)
   const said = sentence.split(",").filter((x) => IT_IS_WORN.test(x) || !ANY_WORD.test(x.replace(TRADES, " ").replace(/\bmoldings?\b/g, " "))).join(","), rest = said.replace(A_WORN_THING, " ");
   return rest !== said && !A_ROOM.test(rest);
+};
+// "paint bathroom heat pipe", "window sill peeling, scrape and paint": a sentence that only paints a sill, a frame, a door or a pipe of a
+// room's own (its cabinets and the apartment's front door are jobs of their own)
+interface Trim { at: Span; words: string; what: string; noun: string; id: string }
+const OWN_JOB = new RegExp(`\\bcabinets?\\b|\\bvanit|${FRONT_DOOR.source}`), LOOKS_ONLY = g(`\\b${WORN_LOOKS}`);
+const onlyTrim = (s: string): boolean => {
+  if (A_SURFACE.test(s) || OWN_JOB.test(s) || !(A_TRADE.test(s) || IT_IS_WORN.test(s))) return false;
+  const rest = s.replace(A_WORN_THING, " ");
+  return rest !== s && !A_ROOM.test(rest) && !ANY_WORD.test(rest.replace(LOOKS_ONLY, " ").replace(TRADES, " ").replace(NEEDS, " "));
 };
 const LOOKS_WORN_AT_ALL = /\b(?:peel|chip|flak|rust|bubbl|stain|fad)\w*/;
 const LOOKS_WORN = /\b((?:peel|chip|flak|rust|bubbl|stain|fad)\w*(?:\s+paint(?:ed)?)?)\s*[,:]/g;
@@ -1287,6 +1296,14 @@ function readOne(text: string, book: PriceItem[], hqs: boolean, worn: boolean, a
   const left = leftIn(t, spots, kept, blank, said);
   for (const x of left) if (x.at && x.room && /^doors?(?:\s+hinges?)?$/.test(x.noun) && !IS_THE_FRONT.test(t.slice(0, x.at[0]))) { blank.push(x.at); x.held = true; }
   for (const h of kept) if (h.ask) blank.push([h.a, h.b]);
+  // (a sentence of them, or its own part of one: "kitchen walls and ceiling need paint, kitchen door and frame need paint")
+  const trim: Trim[] = !hqs ? [] : [...t.matchAll(/[^.;]+/g)].flatMap((m) => (onlyTrim(m[0]) ? [m] : [...t.matchAll(/[^.;,]+/g)].filter((x) => (x.index as number) >= (m.index as number) && (x.index as number) < (m.index as number) + m[0].length))).flatMap((m) => {
+    const from = m.index as number, to = from + m[0].length, thing = onlyTrim(m[0]) ? m[0].match(A_PART_NAMED) : null;
+    if (!thing || kept.some((k) => k.p && k.a < to && from < k.b)) return [];
+    const a = from + (thing.index as number), at = spots.find((x) => x.at >= from && x.end <= to) || placeOf(t, spots, a, a + thing[0].length, "thing").spots[0] || about.only;
+    const words = m[0].replace(SMALL_TALK, " ").replace(/\s+/g, " ").replace(/^[\s,:()&-]+|[\s,:(&-]+$/g, ""), all = at && !A_ROOM.test(words) ? `${ROOM_NAME[at.room]}: ${words}` : words;
+    return [{ at: [from, to] as Span, words: m[0], what: (all.charAt(0).toUpperCase() + all.slice(1)).replace(/\u2024/g, ".").slice(0, 120).trim(), noun: thing[0].replace(/s$/, ""), id: at?.id || "" }];
+  });
   const beside = besideIn(t, spots), painting = new Map([...new Set([...wet.keys()].map((id) => id.split("|")[0]))].map((room) => [room, ofKind(wet, room, beside)]));
   let rest = t;
   for (const [a, b] of blank) if (b > a) rest = rest.slice(0, a) + "~" + " ".repeat(b - a - 1) + rest.slice(b);
@@ -1294,7 +1311,7 @@ function readOne(text: string, book: PriceItem[], hqs: boolean, worn: boolean, a
   return {
     asked, two, mends: counts.has("hqs_front_fix"), counts, rooms, rest: blank.length || flat || (/\s[-\u2010-\u2015\u2212]+\s/.test(text) && t.includes(";") && !text.includes(";")) ? pointed(rest) : text, flat, named,
     wet: OTHER_ROOMS.test(t) ? 0 : [...painting.values()].reduce((x, y) => x + y, 0) || (rooms.size ? 1 : 0), wetIn: painting, painted: things.some((h) => RULES.get(h.p.key)?.paint), place: things.some((h) => RULES.get(h.p.key)?.paint && RULES.get(h.p.key)?.place), beside,
-    left,
+    left, t: rest, trim,
   };
 }
 
@@ -1538,6 +1555,7 @@ export function readPartnerSheet(said: string[], book: PriceItem[], about: strin
     e.n -= among.length;
     if (e.n < 1) rooms.delete(id);
   }
+  const spent = new Map<string, { n: number; whole: boolean; cost: number; top: number }>();
   for (const [id, e] of rooms) {
     const whole = `hqs_${id.split("|")[0]}_room`, price = (k: string | undefined) => (k && byKey.get(k)?.price) || 0;
     if (e.leak) e.ceiling = undefined;           // one ceiling, at the price of the leak
@@ -1545,7 +1563,8 @@ export function readPartnerSheet(said: string[], book: PriceItem[], about: strin
     // a room's walls and ceiling never cost more than the whole room does
     // (switched off in Settings, the whole room waits for a person, and so does what would cost more than it)
     const top = price(whole) || PARTNER_SHEET.find((p) => p.key === whole)?.price || Infinity;
-    if (e.whole2 || (e.whole && !pieces) || (pieces > 1 && parts >= top)) put(whole, e.n);
+    spent.set(id, { n: e.n, whole: e.whole2 || (!!e.whole && !pieces) || (pieces > 1 && parts >= top), cost: parts, top });
+    if (spent.get(id)?.whole) put(whole, e.n);
     else {
       if (e.wall) put(e.wall.key, e.wall.n * e.n);
       if (e.ceiling) put(e.ceiling, e.n);
@@ -1575,9 +1594,23 @@ export function readPartnerSheet(said: string[], book: PriceItem[], about: strin
   const itsOwn = (r: OneText): boolean => r.painted && (!A_TRADE.test(tidy(r.rest)) || onlyTrades(r.rest));
   // (what was typed stands beside the PO and the rest that was typed; the PO's rows beside the PO alone)
   const paid = first.some((r) => r.flat || itsOwn(r)) || read.slice(0, po).some(itsOwn), too = paid || beside.first.some((r) => r.flat || itsOwn(r));
+  const unpaid = (s: string): string => (ROCK.test(s) ? s : s.replace(TRADES, (m, ...x) => (whole.test(s.slice((x[x.length - 2] as number) + m.length)) || OF_ITS_OWN.test(s.slice((x[x.length - 2] as number) + m.length)) || (A_DOORS.test(s.slice(0, x[x.length - 2] as number)) && !WITH_ROOM.test(s.slice((x[x.length - 2] as number) + m.length).toLowerCase())) ? m : " ")).replace(COATS, " "));
+  // Painting a room's own sill, frame, door or pipe never takes that room over its whole price, which has all of that in it already.
+  // Beside a wall or the ceiling it then waits for a person, in its own words, and so does the painting no other line stands for
+  const trims: Left[] = [], paint = byKey.get("paint_sf")?.price || 0;
+  const itsRoom = (id: string): { whole: boolean; cost: number; top: number } | undefined => {
+    const kin = [...spent].filter(([k]) => !id || k.split("|")[0] === id.split("|")[0]), same = spent.get(id) || (/\|./.test(id) ? kin.find(([k, x]) => k.endsWith("|") && x.n > 1)?.[1] : undefined);
+    if (same || /\|./.test(id) || !kin.length || (!id && kin.length > 1)) return same;
+    return { whole: kin.every(([, x]) => x.whole), cost: Math.max(...kin.map(([, x]) => x.cost)), top: Math.min(...kin.map(([, x]) => x.top)) };
+  };
+  if (flatAt[0]) for (const r of read.slice(0, po)) for (const x of r.trim) {
+    const its = itsRoom(x.id), over = !!its && (its.whole || its.cost + paint > its.top);
+    if (over) { r.t = r.t.slice(0, x.at[0]) + r.t.slice(...x.at).replace(TRADES, (m) => " ".repeat(m.length)) + r.t.slice(x.at[1]); r.rest = pointed(r.t); }
+    if (!its?.whole && (over || !A_TRADE.test(unpaid(x.words)))) trims.push({ what: x.what, noun: x.noun, room: x.id.split("|")[0], trim: true });
+  }
   for (const r of read) if (r.painted) r.rest = noMoreToPaint(r.rest, r.place);
-  const rest = read.map((r, i) => (((i < po ? paid : too) || (i >= po && itsOwn(r))) && (onlyTrades(texts[i]) || (r.painted && onlyTrades(r.rest))) ? "" : !flatAt[i < po ? 0 : 1] ? r.rest : pointed(tidy(r.rest).split(/([.;])/).map((s) => (ROCK.test(s) ? s : s.replace(TRADES, (m, ...x) => (whole.test(s.slice((x[x.length - 2] as number) + m.length)) || OF_ITS_OWN.test(s.slice((x[x.length - 2] as number) + m.length)) || (A_DOORS.test(s.slice(0, x[x.length - 2] as number)) && !WITH_ROOM.test(s.slice((x[x.length - 2] as number) + m.length).toLowerCase())) ? m : " ")).replace(COATS, " "))).join(""))));
+  const rest = read.map((r, i) => (((i < po ? paid : too) || (i >= po && itsOwn(r))) && (onlyTrades(texts[i]) || (r.painted && onlyTrades(r.rest))) ? "" : !flatAt[i < po ? 0 : 1] ? r.rest : pointed(tidy(r.rest).split(/([.;])/).map(unpaid).join(""))));
   const left: Left[] = [];
-  for (const x of read.flatMap((r) => r.left)) if (!left.some((y) => y.noun === x.noun && (y.room === x.room || !x.room || !y.room))) left.push(x);
+  for (const x of [...read.flatMap((r) => r.left), ...trims]) if (!left.some((y) => y.noun === x.noun && (y.room === x.room || !x.room || !y.room))) left.push(x);
   return { lines: [...lines.values()], rest, wet: read.map((r) => r.wet), wetIn: read.map((r) => (r.wet ? r.wetIn : new Map<string, number>())), left };
 }

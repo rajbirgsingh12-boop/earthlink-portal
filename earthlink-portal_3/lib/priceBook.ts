@@ -743,7 +743,7 @@ export const unpricedWork = (texts: string[], book: PriceItem[]): { what: string
   if (!book.some((p) => p.sheet)) return [];
   const shared = book.filter((p) => !p.sheet);
   // (a room's own door or its hinges are nobody's apartment door, so they go on in words; the paint on that door is in the paint line)
-  return (readPartnerSheet(texts, book).left || []).filter((x) => readList(x.what, { book: shared, theirs: true, bundle: false }).every((l) => x.held && /^(?:door|hinge_)/.test(l.key)));
+  return (readPartnerSheet(texts, book).left || []).filter((x) => readList(x.what, { book: shared, theirs: true, bundle: false }).every((l) => x.trim || (x.held && /^(?:door|hinge_)/.test(l.key))));
 };
 export const priceLinesFor = (text: string, opts: PriceMatchOpts = {}): PriceLineOut[] => priceLinesForTexts([text], opts);
 

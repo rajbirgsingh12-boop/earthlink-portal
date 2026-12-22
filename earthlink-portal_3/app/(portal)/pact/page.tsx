@@ -1325,8 +1325,8 @@ export default function Pact() {
   // "Price from list" leaves it alone from then on
   const commitLines = (j: Job, items: Item[]) => {
     const had = beforeEdit.current[j.id] ?? itemsOf(j), list = book?.items || PRICE_BOOK;
-    if (had.length !== items.length) { setItems(j, lineOff(had, items), true); return; }
     const texts = buttonTexts(j.description || "", had, list, j), theirs = bookOf(j, saidOnJob(texts, had, list), list);
+    if (had.length !== items.length) { setItems(j, lineOff(had, items, theirs, texts), true); return; }
     setItems(j, items.map((it, i) => typedOn(it, had[i], theirs, texts)), true);
   };
 

@@ -402,7 +402,7 @@ const ON_A_SURFACE = /\b(?:fans?|lights?|lighting|fixtures?|outlets?|sockets?|sw
 // a door that only says where something is ("the wall next to the front door"),
 // and for the hinges on a closet or a cabinet.
 const INSIDE = "(?:closets?|cabinets?|bed\\s*rooms?|bdrms?|bath\\s*rooms?|baths?|kitchens?|living\\s*rooms?|dining\\s*rooms?|bi\\W?folds?|vanit(?:y|ies)|interior|inside|inner|refrigerators?|fridge|freezer|oven|stove|dishwasher|shower|breaker(?:\\s*(?:box|panel))?|panel|screen|storm|pantry|linen|medicine|mail\\s*box)";
-const AN_INSIDE = `\\b${INSIDE}(?:'?s)?[\\s,:/#()\\u2013-]*(?:(?:replac\\w*|repair\\w*|install\\w*|new|the|broken|damaged?|missing|no\\.?|number|\\d(?:st|nd|rd|th)?|first|second|third|rooms?)[\\s,:/#()\\u2013-]*)*$`;
+const AN_INSIDE = `\\b${INSIDE}(?:'?s)?[\\s,:/#()\\u2013-]*(?:\\b(?:replac\\w*|repair\\w*|install\\w*|new|the|broken|damaged?|missing|no\\.?|number|\\d(?:st|nd|rd|th)?|first|second|third|rooms?)[\\s,:/#()\\u2013-]*)*$`;
 const NOT_THE_DOOR = new RegExp(`${AN_INSIDE}|\\b(?:near|next\\s*to|beside|behind|by|above|over|around|adjacent\\s*to|close\\s*to|across\\s*from)\\s+(?:the\\s+|a\\s+|his\\s+|her\\s+)?(?:new\\s+|old\\s+|existing\\s+|front\\s+|entrance\\s+|apartment\\s+|main\\s+)*$`, "i");
 const OF_AN_INSIDE = new RegExp(`^\\s*(?:of|on|to|for|from|in)\\s+(?:the\\s+|a\\s+|his\\s+|her\\s+)?(?:\\w+\\s+)?${INSIDE}\\b(?!\\s*(?:apartments?|apts?\\b|units?\\b|homes?\\b))`, "i");      // ("entrance door in 2 bedroom apartment" is that apartment's own)
 // "replace door, bedroom 2", "replace door - bedroom": the room behind it, and nothing more
@@ -440,7 +440,7 @@ const noBareDoor = (text: string): string => text.split(/[.;\n]+/).filter((s) =>
 const WITH_ITS = /\s+(?:complete\s+)?(?:with|including|incl\.?)\s.*$/i;
 const PAINTED_DOOR = /\b(?:re\s?)?paint\w*\s+(?:(?:the|a|an|all|both|front|entrance|entry|apartment|apt|main|unit|lobby|basement|exit|fire|steel|metal)\s+)*doors?\b|\bdoors?\s+(?:(?:needs?|has|have|must|should|is|to|be|being|new|a|coat|of|rust\w*|peel\w*|chip\w*|flak\w*|scrap\w*|sand\w*|prim\w*|and)\s+)+(?:(?:re\s?)?paint|scrap(?:e|ed|ing)\b|sand(?:ed|ing)?\b|prim(?:e|ed|ing)\b)|\bdoors?\s+(?:re\s?)?paint(?:ing)?\s*$/i;
 const SOME_PAINT = /\b(?:re\s?)?paint|\bprim(?:e|ed|ing)\b|\btouch\s*up\b/i;
-const NEW_AND_PAINTED = /\b(?:replac\w*|install\w*|provid\w*|suppl\w*|furnish\w*)\s*(?:(?:,|&|\/|\band\b|\bthen\b)\s*)+(?:(?:scrap\w*|sand\w*|prim\w*|re\s?paint\w*|paint\w*)\s*(?:(?:,|&|\/|\band\b)\s*)*)+(?:(?:the|a|an|new|old|existing|both|all|front|entrance|entry|apartment|apt|main|unit|lobby|basement|exit|fire|metal|steel)\s+)*$/i;
+const NEW_AND_PAINTED = /\b(?:replac\w*|install\w*|provid\w*|suppl\w*|furnish\w*)\s*(?:(?:,|&|\/|\band\b|\bthen\b)\s*)+(?:\b(?:scrap\w*|sand\w*|prim\w*|re\s?paint\w*|paint\w*)\s*(?:(?:,|&|\/|\band\b)\s*)*)+(?:(?:the|a|an|new|old|existing|both|all|front|entrance|entry|apartment|apt|main|unit|lobby|basement|exit|fire|metal|steel)\s+)*$/i;
 // "Paint two bedroom apartment", "Vacant unit needs to be painted, 2BR 1BA", "Unit turnover. Paint all walls. 2 bedroom."
 const sizeInDigits = (t: string): string => t.replace(/\b(one|two|three|four)\s+(?=(?:bed\s*room|br|bdrm)\s+(?:\S+\s+ba\w*(?:\s*rooms?)?\s+)?(?:apartment|apt|unit)\b)/gi, (m: string, w: string) => `${["one", "two", "three", "four"].indexOf(w.toLowerCase()) + 1} `);
 const SIZE_ALONE = /^\W*(?:(?:it|is|a|size|vacant)\W+)*\d\s*(?:(?:bed\s*room|br|bdrm)|(?:bed\s*rooms|bdrms|br|bed)(?=\W*\d\s*ba))\b(?:\W*\d(?:\s\d)?\s*ba(?:th)?s?(?:\s*rooms?)?)?\W*(?:apartment|apt|unit)?\W*$/i;
@@ -738,6 +738,11 @@ export function priceLinesForTexts(said: string[], opts: PriceMatchOpts = {}): P
   if ((theirs || (a && b && a.qty > 1 && a.qty === b.qty)) && a && b && texts.length > 1 && !each.slice(said.length).some((ks) => ks.some((k) => ONE_PLASTER.includes(k))) && !sheet.rest.some((t, i) => { const ks = readList(t, { ...shared, bundle: false, wet: sheet.wet[i] }).map((l) => l.key); return ks.includes("plaster") && ks.includes("wall_repair"); })) merged.delete(a.qty > b.qty ? "wall_repair" : "plaster");
   return [...merged.values()];
 }
+// ("Bedroom door peeling" says nothing about the kitchen's door)
+const WHICH: Record<string, string> = { "1st": "1", "2nd": "2", "3rd": "3", "4th": "4", first: "1", second: "2", third: "3", fourth: "4" };
+const placesIn = (text: string): { room: string; which: string }[] => [...text.toLowerCase().matchAll(/\b(?:(1st|2nd|3rd|4th|first|second|third|fourth|master|small|big|large|back|rear|left|right|middle)\s+)?(bath|kitchen|bed|living|dining|hall)(?:\s*rooms?|\s*ways?)?(?:\s*#?\s*(\d)\b)?/g)]
+  .map((m) => ({ room: m[2], which: m[3] || (m[1] && (WHICH[m[1]] || m[1])) || "" }));
+const otherRoom = (a: string, b: string): boolean => { const x = placesIn(a), y = placesIn(b); return x.length > 0 && y.length > 0 && !x.some((r) => y.some((s) => s.room === r.room && (!s.which || !r.which || s.which === r.which))); };
 // On a Fairstead or Boulevard PO, the work neither list has a line for
 export const unpricedWork = (texts: string[], book: PriceItem[]): { what: string; noun: string }[] => {
   if (!book.some((p) => p.sheet)) return [];
@@ -1549,7 +1554,7 @@ export function linesFromPoRead(f: { desc: string; scope: string; rows: { descri
       const same = its.every((y) => w.includes(y)) && w.every((y) => its.includes(y));
       // ("Replace kitchen sink and faucet" has the faucet's price: the sink still waits)
       if (realPrice(it.unit_price)) return same && !bk.some((p) => p.key === it.key && p.sheet && !p.description.toLowerCase().includes(x.noun));
-      return same || it.description.toLowerCase().includes(x.noun) || (w.some((y) => !SAYS_LITTLE.test(y)) && w.every((y) => its.includes(y)));
+      return same || (it.description.toLowerCase().includes(x.noun) && !otherRoom(x.what, it.description)) || (w.some((y) => !SAYS_LITTLE.test(y)) && w.every((y) => its.includes(y)));
     };
     // (…or in the row that asks for that very thing to be done)
     if (!asksForWork(x.what) && priced.some((it) => realPrice(it.unit_price) && asksForWork(it.description) && saysNoMore(x.what, it.description) && saysNoMore(it.description, x.what) && keysIn(`Replace ${x.what}`, bk, said).includes(it.key || ""))) continue;

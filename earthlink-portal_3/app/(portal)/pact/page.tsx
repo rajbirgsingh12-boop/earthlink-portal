@@ -35,7 +35,7 @@ import { bigWords, fitPictures, fitsPdf, shrinkAll, shrinkImage } from "@/lib/sh
 import { photoLimits } from "@/lib/photoLimitsSaved";
 import { MB, mbWords } from "@/lib/photoLimits";
 import { parsePactPoText, type PactPoFields, type PoItem } from "@/lib/parsePactPo";
-import { priceLinesFor, normUnit, loadPrices, attnFrom, DEFAULT_ATTN, type PriceItem, type PriceStore, cleanLineWording, unitFor, mergePricedLines, linesFromPoRead, bookFor, PRICE_BOOK, buttonTexts, jobKeys, priceJob, pricedSays, sameLines, asListed, soldByThePiece, MOST_OF_ONE, ASK_ABOVE, reworded } from "@/lib/priceBook";
+import { priceLinesFor, normUnit, loadPrices, attnFrom, DEFAULT_ATTN, type PriceItem, type PriceStore, cleanLineWording, unitFor, mergePricedLines, linesFromPoRead, bookFor, PRICE_BOOK, buttonTexts, jobKeys, priceJob, pricedSays, sameLines, asListed, soldByThePiece, MOST_OF_ONE, ASK_ABOVE, typedOn } from "@/lib/priceBook";
 import { isFlat } from "@/lib/partnerSheet";
 
 // the remembered rows go in before the first paint (on the server there is no paint to beat)
@@ -45,7 +45,7 @@ const useBeforePaint = typeof window === "undefined" ? useEffect : useLayoutEffe
 // name a second trade ("…and paint"), and then the row no longer reads as the
 // one price-list line it is. Kept so the list still recognises it.
 // `own` is a price a person put on a line of the list: the list never changes it.
-interface Item { description: string; qty: number; unit: string; unit_price: number; key?: string; base?: string; own?: boolean; }
+interface Item { description: string; qty: number; unit: string; unit_price: number; key?: string; base?: string; own?: boolean; over?: string; counted?: boolean; po?: string; }
 interface Job {
   id: string; partner: string; development: string; job_number: string; description: string;
   amount: number; approved: boolean; work_done: boolean; invoice_sent: string | null;
@@ -1301,18 +1301,14 @@ export default function Pact() {
     }).catch(() => null).then(() => { if (!jobQueue.current[j.id]) delete written.current[j.id]; });
   };
 
-  // Lines saved from the editor. A price or words a person types over a line of
-  // the list are theirs, and "Price from list" leaves them alone from then on;
-  // the price box cleared hands the line back to the list
+  // Lines saved from the editor. What a person types over a line of the list, its
+  // words, its count or its price, is theirs (typedOn in lib/priceBook), and
+  // "Price from list" leaves it alone from then on
   const commitLines = (j: Job, items: Item[]) => {
     const had = beforeEdit.current[j.id] ?? itemsOf(j), list = book?.items || PRICE_BOOK;
-    setItems(j, had.length !== items.length ? items : items.map((it, i) => {
-      if (!it.key) return it;
-      const line = it.description === had[i].description ? it : reworded(it, had[i].description, list);
-      if (Number(it.unit_price) === Number(had[i].unit_price)) return line;
-      const { own: _own, ...rest } = line; void _own;
-      return realPrice(it.unit_price) && line.key ? { ...rest, own: true } : rest;
-    }), true);
+    if (had.length !== items.length) { setItems(j, items, true); return; }
+    const texts = buttonTexts(j.description || "", had, list, j), theirs = bookOf(j, texts.join(". "), list);
+    setItems(j, items.map((it, i) => typedOn(it, had[i], theirs, texts)), true);
   };
 
   // A paper the portal made gets kept on the job, next to the PO and the

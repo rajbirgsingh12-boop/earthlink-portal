@@ -11,7 +11,7 @@ import { scrollTo } from "@/lib/motion";
 // to onChange (running totals); a blur goes to onCommit (the save). Prices,
 // amounts and the sales tax are Admin 1's alone, so the office never sees a
 // dollar here (canPrice). Removing a line is one tap, with an Undo toast.
-export interface WorkLine { description: string; qty: number; unit: string; unit_price: number; key?: string; base?: string; own?: boolean }
+export interface WorkLine { description: string; qty: number; unit: string; unit_price: number; key?: string; base?: string; own?: boolean; over?: string; counted?: boolean; po?: string }
 
 export default function WorkLines({ items, canPrice, bufferKey, onChange, onCommit, flashWithUndo, taxPct, onTax, extra }: {
   items: WorkLine[];
@@ -80,8 +80,9 @@ export default function WorkLines({ items, canPrice, bufferKey, onChange, onComm
           <input data-line-desc className="field min-w-0 flex-1" placeholder="What was done: door, plaster, paint…" aria-label="What was done" value={it.description}
             onChange={(e) => {
               // the unit follows the words until someone sets it by hand
+              // (a line of the price list has the list's: its new words are read when the box is left)
               const auto = unitFor(e.target.value);
-              update(i, { description: e.target.value, unit: it.unit === unitFor(it.description) || !it.unit ? auto : it.unit });
+              update(i, { description: e.target.value, unit: !it.unit || (!it.key && it.unit === unitFor(it.description)) ? auto : it.unit });
             }}
             onBlur={() => onCommit(items)} />
           <button type="button" className="btn-icon btn-icon-quiet text-alert" aria-label="Remove line" onClick={() => remove(i)}>✕</button>

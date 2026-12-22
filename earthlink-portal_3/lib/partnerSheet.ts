@@ -346,6 +346,8 @@ const tidy = remember((text: string): string => bulleted(unnumbered((text || "")
     return SAYS_MORE.test(item) && !(/repair$/.test(m) && ANY_THING.test(first) && !SAYS_MORE.test(first)) ? " " : m;
   })
   .replace(ROD_AND_SHELF, "$1 $2 closet $3")
+  // (a bifold door is a closet's, never the room's own door)
+  .replace(/\b(closets?\s+)?bi\s*fold(?:ing)?\s+(?=doors?\b)/g, (m, its?: string) => (its ? m : "closet "))
   .replace(DOORS_OF, (m, list: string) => (/closet|cabinet/.test(list) ? list.split(/\s*,\s*and\s+|\s*,\s*|\s+and\s+/).map((x, i, all) => `${i ? (i < all.length - 1 ? ", " : " and ") : ""}${x} door`).join("") : m))
   // "…replace soap dish Hallway: front entrance door…": a room with a colon starts the next item
   .replace(ROOM_COLON, (m, ...x) => {
@@ -420,6 +422,29 @@ const JOINED = new RegExp(`^\\s*(?:,|and\\b|or\\b|plus\\b)?\\s*(?:and\\s+)?(?:(?
 // every room the PO names as a place to work, in reading order
 interface Spot { id: string; room: Room; n: number; at: number; end: number; no?: number }   // no: where the room's own number ends
 const A_THING_IN_IT = new RegExp(`^\\s*(?!doors?\\b)${THING}`), THINGS_IN_IT = new RegExp(`^\\s*(?:\\w+\\s+)?(?:${THING}|walls\\b)`), ITS_NAME = new RegExp(`\\b(${ORDINAL})\\s+$`);
+// "Master bedroom and 2 bedrooms" is three; "2 bedrooms. Bedroom 1 wall damaged" is two, and so is "2 bedrooms, bedroom 1 needs paint".
+// (the rooms with a name that stand in one list with some that have none: they are on top of those, whatever number was given for them)
+const IN_A_LIST = /^\s*(?:(?:,|\/|and\b|plus\b)\s*)+(?:the\s+)?(?:(?:\d|two|three|four)\s+)?$/;
+function besideIn(t: string, spots: Spot[]): Set<string> {
+  const out = new Set<string>(), bare = (x: Spot): boolean => x.id.endsWith("|");
+  for (let i = 0; i < spots.length;) {
+    let j = i + 1;
+    while (j < spots.length && IN_A_LIST.test(t.slice(past(spots[j - 1]), spots[j].at).replace(/\b(?:master|small|big|large|main|first|second|third|fourth|1st|2nd|3rd|4th)\s+$/, ""))) j++;
+    // ("bedroom, bath and master bedroom": the bath between them changes nothing)
+    const list = spots.slice(i, j);
+    for (const x of list) if (!bare(x)) {
+      const plain = list.filter((y) => bare(y) && y.room === x.room).reduce((m, y) => m + y.n, 0);
+      if (plain && !(Number(x.id.split("|")[1]) <= plain)) out.add(x.id);
+    }
+    i = j;
+  }
+  return out;
+}
+// how many rooms of one kind these come to (id: how many)
+const ofKind = (ids: Map<string, number>, room: string, beside: Set<string>): number => {
+  const plain = ids.get(`${room}|`) || 0, named = [...ids].filter(([id]) => id.startsWith(`${room}|`) && !id.endsWith("|")), sum = (xs: [string, number][]) => xs.reduce((m, [, k]) => m + k, 0);
+  return Math.max(plain ? plain + sum(named.filter(([id]) => beside.has(id))) : 0, sum(named));
+};
 const SOME_OF_THEM = new RegExp(`\\b(?:${ORDINAL})(?:\\s*,\\s*(?:${ORDINAL}))*\\s*,?\\s+and\\s+(?:the\\s+)?(?:${ORDINAL})\\s+$`);      // "first and second bedroom"
 const ITS_NUMBER = new RegExp(`^\\s*([1-4])\\s+(?:(?!${ROOM_SRC}\\b|and\\b|or\\b)[a-z]+\\s+){0,2}?(${THING}(?:\\s+${THING})*)`);
 const past = (s: Spot): number => s.no ?? s.end;
@@ -449,7 +474,7 @@ function spotsIn(t: string): Spot[] {
     // ("bedroom 2 kitchen": that number is the bedroom's, and no kitchen has it)
     const lead = last ? t.slice(Math.min(past(last), at), at) : before, many = lead.match(/(?:^|[^\w#])(\d|two|three|four|both)\s+$/);
     const said = many && !NOT_COUNT.test(before.slice(0, before.length - many[0].length + (/^\W/.test(many[0]) ? 1 : 0))) ? num(many[1]) : 0;      // ("floor 5 hallway" is one)
-    const own = after.match(next || (/^\s*[1-4]\s+(?:walls|ceilings)\b/.test(after) && new RegExp(`\\b${room === "bed" ? "(?:bed\\s*rooms?|bdrms?|br)" : "bath\\s*rooms?"}\\s*1\\s+(?:walls?|ceilings?|paint\\w*|scrap\\w*|plaster\\w*)\\b`).test(t)) ? /^\s*#?\s*([1-4])\b/ : /^\s*#\s*([1-4])\b/) || (LETTERED.test(t) ? after.match(/^\s*([a-d])\b/) : null) || after.match(/^\s*([1-4])(?=\s*(?:[.,;:)]|$|(?:[1-9]|one|two|three|four|both)\s|(?:and|needs?|replac\w*|repair\w*|install\w*|fix\w*|scrap\w*|plaster\w*|prim\w*|paint\w*|wall|ceiling)\b))/) || oneThing(after) || (!said && /^b/.test(room) && !/s$/.test(m[0]) ? after.match(THEN_A_ROOM) : null);
+    const own = after.match(next || (/^\s*[1-4]\s+(?:walls|ceilings)\b/.test(after) && new RegExp(`\\b${room === "bed" ? "(?:bed\\s*rooms?|bdrms?|br)" : "bath\\s*rooms?"}\\s*1\\s+(?:walls?|ceilings?|paint\\w*|scrap\\w*|plaster\\w*)\\b`).test(t)) ? /^\s*#?\s*([1-4])\b/ : /^\s*#\s*([1-4])\b/) || (LETTERED.test(t) ? after.match(/^\s*([a-d])\b/) : null) || after.match(/^\s*([1-4])(?=\s*(?:[.,;:)]|$|(?:[1-9]|one|two|three|four|both)\s|(?:and|needs?|replac\w*|repair\w*|install\w*|fix\w*|scrap\w*|patch\w*|skim\w*|spackl\w*|plaster\w*|prim\w*|paint\w*|wall|ceiling)\b))/) || oneThing(after) || (!said && /^b/.test(room) && !/s$/.test(m[0]) ? after.match(THEN_A_ROOM) : null);
     // "bedrooms 1 and 2", "bedroom #1, #2 and #3", "first and second bedroom": each one is a room of its own
     // ("bedroom 1 and 2 walls" stays that one bedroom and its two walls)
     const row = after.match(/^\s*#?\s*[1-4](?:\s*,\s*#?\s*[1-4])*\s*,?\s+and\s+#?\s*[1-4]\b/) || after.match(/^\s*#\s*[1-4](?:\s*,?\s*#\s*[1-4])+\b/);
@@ -914,7 +939,7 @@ const DRY = /\b(?:after|from|by|due\s+to|because\s+of|caused\s+by|no|old|past|pr
 // ---- one text: its things, and on an HQS job its walls, ceilings and rooms ----
 interface Entry { n: number; wall?: { n: number; key: string }; ceiling?: string; leak?: string; whole?: boolean; full?: boolean; said?: number[] }   // said: the sentences that name its walls or ceiling
 const TWO_DETECTORS = "hqs_detector_battery hqs_detector";
-interface OneText { asked: Set<string>; two: Set<string>; mends: boolean; counts: Map<string, Map<string, number>>; rooms: Map<string, Entry>; rest: string; flat: boolean; named: Named; wet: number; wetIn: Map<string, number>; painted: boolean; left: Left[] }
+interface OneText { asked: Set<string>; two: Set<string>; mends: boolean; counts: Map<string, Map<string, number>>; rooms: Map<string, Entry>; rest: string; flat: boolean; named: Named; wet: number; wetIn: Map<string, number>; painted: boolean; left: Left[]; beside: Set<string> }
 const OFF = "off";
 const ONTO = new RegExp(`^\\s*(?:'s\\s*)?(?:\\d\\s+|the\\s+)?(?:${THING}|${SURFACE})`), ONTO_ONLY = new RegExp(`^\\s*(?:[(:]\\s*(?:(?:\\d|one|two|three|four|the|only)\\s+)*${SURFACE}|,\\s*(?:(?:\\d|one|two|three|four|only|just)\\s+)+${SURFACE}|,\\s*${SURFACE}\\s+only\\b)`);
 // Work with no line on the sheet: "replace toilet", "kitchen outlet not
@@ -969,6 +994,8 @@ const OWN_THING = new RegExp(`^\\s*(?:\\d\\s+)?((?:(?!(?:and|or|the|plus)\\b|${R
   OF_A_THING = new RegExp(`^\\s*(?:(?!replac|repair|install|fix|new\\b|remov|adjust|unclog|caulk|leak|clog|${ROOM_SRC}\\b)\\w+\\s+){0,2}?${THING}`), ITS_SURFACE = new RegExp(`^\\s*(?:\\d\\s+)?${SURFACE}`);
 const IN_ROOM = new RegExp(`^\\s*(?:in|on|inside|throughout)\\s+(?:(?:the|all|both|his|her|their|entire|whole|${ORDINAL})\\s+)*$`);
 const ALL_OF = /\b(?:entire|whole|full|complete|all)\b/;
+// "Closet door missing in bedroom. Paint 2 bedroom 1 bath apartment": all of it, whichever room came before (never "paint apt 4B", "paint apartment bedroom")
+const THE_WHOLE = new RegExp(`^\\s*(?:(?:the|all|of|entire|whole|full|complete|vacant)\\s+)*(?:(?:\\d|one|two|three|four)\\s*(?:bed\\s*rooms?|br|bdrms?)\\s*(?:\\d\\s*ba(?:th)?s?(?:\\s*rooms?)?\\s*)?)?(?:apartment|apt|unit)\\b(?!\\s*(?:[:(#]|no\\b|\\d|${ROOM_SRC}\\b))`);
 const OTHER_ROOMS = /\b(?:dens?|laundry|utility|pantr(?:y|ies)|nurser(?:y|ies)|vestibules?)\b/;
 function readOne(text: string, book: PriceItem[], hqs: boolean, worn: boolean, about: About = NOTHING): OneText {
   const t = tidy(text), spots = spotsIn(t), named: Named = { bare: new Set(), rooms: new Map(), carried: new Map(), doors: [], sinks: [], spots, front: t.search(FRONT_DOOR) >= 0, other: elsewhereIn(t) };
@@ -1083,6 +1110,7 @@ function readOne(text: string, book: PriceItem[], hqs: boolean, worn: boolean, a
       while (ahead.length > 1 && ((ownThing(ahead[ahead.length - 1]) && !starts(ahead)) || ownSurface(ahead))) ahead.pop();
       return onto(ahead) ? null : { spots: ahead, ahead: true, all: ALL_OF.test(t.slice(b, spots[ni].at)) };
     }
+    if (THE_WHOLE.test(t.slice(b)) && (!!onward || !spots.some((x) => x.at >= from && x.end <= a))) return null;
     const place = placeOf(t, spots, a, b).spots;
     // ("peeling paint on the bedroom door" is about the door)
     return place.length && place[0].at >= b && onto(place) ? null : { spots: place, ahead: false, all: false };
@@ -1173,12 +1201,13 @@ function readOne(text: string, book: PriceItem[], hqs: boolean, worn: boolean, a
   const left = leftIn(t, spots, kept, blank, said);
   for (const x of left) if (x.at && x.room && /^doors?(?:\s+hinges?)?$/.test(x.noun) && !IS_THE_FRONT.test(t.slice(0, x.at[0]))) { blank.push(x.at); x.held = true; }
   for (const h of kept) if (h.ask) blank.push([h.a, h.b]);
+  const beside = besideIn(t, spots), painting = new Map([...new Set([...wet.keys()].map((id) => id.split("|")[0]))].map((room) => [room, ofKind(wet, room, beside)]));
   let rest = t;
   for (const [a, b] of blank) if (b > a) rest = rest.slice(0, a) + "~" + " ".repeat(b - a - 1) + rest.slice(b);
   // (nothing of theirs in it: the other reader gets the words exactly as they came)
   return {
     asked, two, mends: counts.has("hqs_front_fix"), counts, rooms, rest: blank.length || flat || (/\s[-\u2010-\u2015\u2212]+\s/.test(text) && t.includes(";") && !text.includes(";")) ? pointed(rest) : text, flat, named,
-    wet: OTHER_ROOMS.test(t) ? 0 : [...wet.values()].reduce((x, y) => x + y, 0) || (rooms.size ? 1 : 0), wetIn: [...wet].reduce((m, [id, k]) => m.set(id.split("|")[0], (m.get(id.split("|")[0]) || 0) + k), new Map<string, number>()), painted: things.some((h) => RULES.get(h.p.key)?.paint),
+    wet: OTHER_ROOMS.test(t) ? 0 : [...painting.values()].reduce((x, y) => x + y, 0) || (rooms.size ? 1 : 0), wetIn: painting, painted: things.some((h) => RULES.get(h.p.key)?.paint), beside,
     left,
   };
 }
@@ -1337,13 +1366,17 @@ export function readPartnerSheet(said: string[], book: PriceItem[], about: strin
     // again, so the room counts only where the same text means both, or nothing says less
     if (e.whole) { had.whole = true; had.whole2 = had.whole2 || !!(e.wall || e.ceiling || e.full); }
   }
-  // "bedroom walls" beside "first bedroom 4 walls, second bedroom 4 walls" is those bedrooms again
+  // "bedroom walls" beside "first bedroom 4 walls, second bedroom 4 walls" is those bedrooms again, and "2 bedrooms" has bedroom 1 in it
+  const beside = new Set(read.flatMap((r) => [...r.beside]));
   for (const [id, e] of [...rooms]) {
-    const named = id.endsWith("|") ? [...rooms].find(([k]) => k !== id && k.startsWith(id))?.[1] : undefined;
-    if (!named) continue;
-    if (!named.whole) { named.wall = named.wall || e.wall; named.ceiling = named.ceiling || e.ceiling; }
-    named.leak = named.leak || e.leak;
-    rooms.delete(id);
+    const among = id.endsWith("|") ? [...rooms].filter(([k]) => k !== id && k.startsWith(id) && !beside.has(k)).map(([, x]) => x) : [];
+    if (!among.length) continue;
+    for (const x of e.n > 1 ? among : among.slice(0, 1)) {
+      if (!x.whole) { x.wall = x.wall || e.wall; x.ceiling = x.ceiling || e.ceiling; }
+      x.leak = x.leak || e.leak;
+    }
+    e.n -= among.length;
+    if (e.n < 1) rooms.delete(id);
   }
   for (const [id, e] of rooms) {
     const whole = `hqs_${id.split("|")[0]}_room`, price = (k: string | undefined) => (k && byKey.get(k)?.price) || 0;
@@ -1370,16 +1403,13 @@ export function readPartnerSheet(said: string[], book: PriceItem[], about: strin
   if (!read.some((r) => r.two.has(TWO_DETECTORS))) for (const id of counts.get("hqs_detector_battery")?.keys() || []) counts.get("hqs_detector")?.delete(id);
   for (const [key, ids] of counts) {
     let named = 0;
-    for (const room of KINDS) {
-      const plain = ids.get(`${room}|`) || 0, byName = [...ids].filter(([id]) => id.startsWith(`${room}|`) && !id.endsWith("|")).reduce((s, [, n]) => s + n, 0);
-      named += Math.max(plain, byName);
-    }
+    for (const room of KINDS) named += ofKind(ids, room, beside);
     const total = Math.max(named, ids.get("|") || 0);
     put(key, RULES.get(key)?.once ? Math.min(1, total) : total);
   }
 
   // the walls are paid for at the sheet's price: no plaster, primer or paint goes beside them
-  const flat = read.some((r) => r.flat), whole = /^\s*(?:the\s+)?(?:entire\s+|whole\s+|full\s+)?(?:(?:\d|one|two|three|four)\s*(?:bed\s*rooms?|br|bdrm)\s*(?:\d\s*bath\w*\s*)?)?(?:apartment|apt|unit)\b(?!\s*[:(])/;
+  const flat = read.some((r) => r.flat), whole = THE_WHOLE;
   // (and a row that only says "paint" under a wall, or a landing, that has its price is that painting again)
   const itsOwn = (r: OneText): boolean => r.painted && (!A_TRADE.test(tidy(r.rest)) || onlyTrades(r.rest));
   const paid = first.some((r) => r.flat || itsOwn(r)) || read.some(itsOwn);

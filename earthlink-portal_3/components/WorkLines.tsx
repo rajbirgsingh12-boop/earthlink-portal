@@ -11,7 +11,7 @@ import { scrollTo } from "@/lib/motion";
 // to onChange (running totals); a blur goes to onCommit (the save). Prices,
 // amounts and the sales tax are Admin 1's alone, so the office never sees a
 // dollar here (canPrice). Removing a line is one tap, with an Undo toast.
-export interface WorkLine { description: string; qty: number; unit: string; unit_price: number; key?: string; base?: string }
+export interface WorkLine { description: string; qty: number; unit: string; unit_price: number; key?: string; base?: string; own?: boolean }
 
 export default function WorkLines({ items, canPrice, bufferKey, onChange, onCommit, flashWithUndo, taxPct, onTax, extra }: {
   items: WorkLine[];
@@ -82,9 +82,10 @@ export default function WorkLines({ items, canPrice, bufferKey, onChange, onComm
             }}
             onBlur={() => onCommit(items)} />
           <button type="button" className="btn-icon btn-icon-quiet text-alert" aria-label="Remove line" onClick={() => remove(i)}>✕</button>
-          <div className={`grid basis-full items-start gap-1.5 ${canPrice ? "grid-cols-4" : "grid-cols-2"}`}>
+          {/* on a phone the two money boxes are the wide ones: an amount in the thousands never runs over the price beside it */}
+          <div className={`grid basis-full items-start gap-1.5 ${canPrice ? "grid-cols-[3.4fr_2.85fr_3.75fr_5fr] md:grid-cols-4" : "grid-cols-2"}`}>
             <div><div className="section-label">Qty</div>
-              <input className="field px-1.5 py-1.5 text-right font-mono" inputMode="decimal" aria-label="Quantity"
+              <input className="field px-1 py-1.5 text-right font-mono md:px-1.5" inputMode="decimal" aria-label="Quantity"
                 {...num(`${bufferKey}:${i}:q`, Number(it.qty) || 0, (n) => update(i, { qty: n }), (n) => update(i, { qty: n }, true))} /></div>
             <div><div className="section-label">Unit</div>
               <input className="field px-1 py-1.5 text-center font-mono" autoCapitalize="characters" spellCheck={false} aria-label="Unit" value={it.unit}
@@ -92,12 +93,12 @@ export default function WorkLines({ items, canPrice, bufferKey, onChange, onComm
                 onBlur={() => onCommit(items)} /></div>
             {canPrice && (
               <div><div className="section-label">Unit price</div>
-                <input className="field px-1.5 py-1.5 text-right font-mono" inputMode="decimal" title="Price per unit, before sales tax" aria-label="Unit price"
+                <input className="field px-1 py-1.5 text-right font-mono md:px-1.5" inputMode="decimal" title="Price per unit, before sales tax" aria-label="Unit price"
                   {...num(`${bufferKey}:${i}:p`, Number(it.unit_price) || 0, (n) => update(i, { unit_price: n }), (n) => update(i, { unit_price: n }, true))} /></div>
             )}
             {canPrice && (
               <div><div className="section-label">Amount</div>
-                <div className="field flex items-center justify-end bg-paper px-2 py-1.5 text-right font-mono">{fmt((Number(it.qty) || 0) * (Number(it.unit_price) || 0))}</div></div>
+                <div className="field flex items-center justify-end bg-paper px-1.5 py-1.5 text-right font-mono text-[13px]">{fmt((Number(it.qty) || 0) * (Number(it.unit_price) || 0))}</div></div>
             )}
           </div>
         </div>

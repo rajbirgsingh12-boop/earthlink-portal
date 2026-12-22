@@ -12,7 +12,7 @@
 // lib/partnerSheet.ts. bookFor() hands each job the list that is its own.
 import { sb } from "./supabase";
 import { splitPaperwork, isTaxLine } from "./paperwork";
-import { PARTNER_SHEET, OTHER_WORK, DOOR_FIX, HAS_A_PART, NEW_DOOR, ON_THE, readPartnerSheet, onlyTrades, onPartnerSheet, kindOfJob, isFlat, isInsideDoor, isHqsHeading, type JobAbout, type SheetRead } from "./partnerSheet";
+import { PARTNER_SHEET, OTHER_WORK, DOOR_FIX, HAS_A_PART, NEW_DOOR, ON_THE, readPartnerSheet, onlyTrades, onPartnerSheet, kindOfJob, isFlat, isInsideDoor, isHqsHeading, asRead, askedFor, TWO_DOOR, type JobAbout, type SheetRead } from "./partnerSheet";
 export { HQS_GROUPS } from "./partnerSheet";
 
 export interface PriceItem {
@@ -136,6 +136,9 @@ export const keywordsRe = (words: string): string =>
     .map((w) => `${/^[a-z0-9]/i.test(w) ? "\\b" : ""}${w}${/[a-z0-9]$/i.test(w) ? "\\b" : ""}`)
     .join("|");
 
+// (as typed, and as the reader of Fairstead's and Boulevard's POs writes them)
+const ownWords = (words: string): string => [...new Set([...words.split(/[,\n]/), ...asRead(words).split(",")].map(keywordsRe).filter(Boolean))].join("|");
+
 // the unit follows the work: doors are counted, plaster is measured, and
 // priming and painting are by the room — never by the square foot
 export const unitFor = (desc: string): string => {
@@ -174,7 +177,7 @@ export function bookFrom(store: PriceStore): PriceItem[] {
     .map((p) => {
       const o = store.overrides[p.key];
       if (!o) return p;
-      const extra = keywordsRe(p.sheet ? (o.extra || "").replace(/\//g, " ").replace(/&/g, " and ") : o.extra || "");
+      const extra = ownWords(o.extra || "");
       return {
         ...p,
         price: o.price ?? p.price,
@@ -188,7 +191,7 @@ export function bookFrom(store: PriceStore): PriceItem[] {
     });
   const own = (store.custom || [])
     .filter((c) => c.description.trim() && keywordsRe(c.words))
-    .map((c) => ({ key: `own:${c.key}`, description: c.description.trim(), unit: normUnit(c.unit), price: Number(c.price) || 0, group: c.group || CUSTOM_GROUP, words: keywordsRe(c.words) }));
+    .map((c) => ({ key: `own:${c.key}`, description: c.description.trim(), unit: normUnit(c.unit), price: Number(c.price) || 0, group: c.group || CUSTOM_GROUP, words: ownWords(c.words) }));
   return [...built, ...own];
 }
 
@@ -284,6 +287,8 @@ const splitAt = (text: string, re: RegExp): { s: string; at: number }[] => {
   const out: { s: string; at: number }[] = [];
   let last = 0;
   for (const m of text.matchAll(re)) {
+    if (m[0] === "." && /\d/.test(text[(m.index as number) - 1] || "") && /\d/.test(text[(m.index as number) + 1] || "")) continue;      // "12.5 sq ft" is one number
+    if (/^\.\s*$/.test(m[0]) && /\bno$/i.test(text.slice(0, m.index)) && /\d/.test(text[(m.index as number) + m[0].length] || "")) continue;      // "bedroom no. 2"
     out.push({ s: text.slice(last, m.index), at: last });
     last = (m.index as number) + m[0].length;
   }
@@ -315,6 +320,8 @@ const roomsNamed = (t: string): number => {
     // a room named after "except" in its sentence is the one NOT being done
     const sentAt = Math.max(t.lastIndexOf(".", at), t.lastIndexOf(";", at), t.lastIndexOf("\n", at)) + 1;
     if (EXCEPT.test(t.slice(sentAt, at))) continue;
+    // "leak from upstairs bathroom" is somebody else's
+    if (/\b(?:from|by)\s+(?:the\s+|an?\s+)?(?:upstairs|neighbou?r\w*(?:'s)?|(?:apartment|apt|unit|floor)\s+above(?:'s)?)\s+$/i.test(t.slice(Math.max(0, at - 40), at))) continue;
     const lead = t.slice(Math.max(0, at - 14), at);
     const kind = m[1].toLowerCase().replace(/\s+/g, "").replace(/(?:es|s)$/, "");
     // "hall bath" and "master bedroom" are one room, not two
@@ -351,6 +358,7 @@ export interface PriceMatchOpts {
   coats?: 1 | 2;      // painting: which column of their list (2 unless the PO says one)
   bundle?: boolean;   // add the prep lines that go with wet trades (default yes)
   about?: string[];   // the whole PO, when the words are one row of it: a row that leaves the room out means the PO's
+  before?: boolean;   // read the way the portal did when every door was the apartment's: what an old job's lines came from
 }
 
 // a narrower line wins over the general one it would double up with — but only
@@ -377,15 +385,19 @@ const ON_A_SURFACE = /\b(?:fans?|lights?|lighting|fixtures?|outlets?|sockets?|sw
 // door, and pricing one as it put $1,395 on a $150 cabinet door. The same for
 // a door that only says where something is ("the wall next to the front door"),
 // and for the hinges on a closet or a cabinet.
-const INSIDE = "(?:closets?|cabinets?|bed\\s*rooms?|bath\\s*rooms?|interior|inside|inner|refrigerators?|fridge|freezer|oven|stove|dishwasher|shower|breaker(?:\\s*(?:box|panel))?|panel|screen|storm|pantry|linen|medicine|mail\\s*box)";
-const AN_INSIDE = `\\b${INSIDE}(?:'?s)?[\\s,:/]*(?:(?:replac\\w*|repair\\w*|install\\w*|new|the|broken|damaged?|missing|\\d(?:st|nd|rd|th)?|first|second|third|rooms?)[\\s,:]*)*$`;
-const NOT_THE_DOOR = new RegExp(`${AN_INSIDE}|\\b(?:near|next\\s*to|beside|behind|by|above|over|around|adjacent\\s*to|close\\s*to|across\\s*from)\\s+(?:the\\s+|a\\s+|his\\s+|her\\s+)?(?:front\\s+|entrance\\s+|apartment\\s+|main\\s+)*$`, "i");
-const OF_AN_INSIDE = new RegExp(`^\\s*(?:of|on|to|for|from|in)\\s+(?:the\\s+|a\\s+|his\\s+|her\\s+)?(?:\\w+\\s+)?${INSIDE}\\b`, "i");
+const INSIDE = "(?:closets?|cabinets?|bed\\s*rooms?|bdrms?|bath\\s*rooms?|baths?|kitchens?|living\\s*rooms?|dining\\s*rooms?|bi\\W?folds?|vanit(?:y|ies)|interior|inside|inner|refrigerators?|fridge|freezer|oven|stove|dishwasher|shower|breaker(?:\\s*(?:box|panel))?|panel|screen|storm|pantry|linen|medicine|mail\\s*box)";
+const AN_INSIDE = `\\b${INSIDE}(?:'?s)?[\\s,:/#()\\u2013-]*(?:(?:replac\\w*|repair\\w*|install\\w*|new|the|broken|damaged?|missing|no\\.?|number|\\d(?:st|nd|rd|th)?|first|second|third|rooms?)[\\s,:/#()\\u2013-]*)*$`;
+const NOT_THE_DOOR = new RegExp(`${AN_INSIDE}|\\b(?:near|next\\s*to|beside|behind|by|above|over|around|adjacent\\s*to|close\\s*to|across\\s*from)\\s+(?:the\\s+|a\\s+|his\\s+|her\\s+)?(?:new\\s+|old\\s+|existing\\s+|front\\s+|entrance\\s+|apartment\\s+|main\\s+)*$`, "i");
+const OF_AN_INSIDE = new RegExp(`^\\s*(?:of|on|to|for|from|in)\\s+(?:the\\s+|a\\s+|his\\s+|her\\s+)?(?:\\w+\\s+)?${INSIDE}\\b(?!\\s*(?:apartments?|apts?\\b|units?\\b|homes?\\b))`, "i");      // ("entrance door in 2 bedroom apartment" is that apartment's own)
+// "replace door, bedroom 2", "replace door - bedroom": the room behind it, and nothing more
+const IN_ITS_ROOM = new RegExp(`^\\s*[-\\u2013,:(]*\\s*(?:(?:the|master|first|second|third|\\d(?:st|nd|rd|th))\\s+)?${INSIDE}\\s*(?:#|no\\.?\\s|\\()?\\s*\\d{0,2}\\s*\\)?\\s*(?:[.;,)]|$)`, "i"), THE_FRONT = /\b(?:front|entrance|entry|apartment|apt|main|unit|lobby|basement)\s+$/i;
+// "bathroom entrance door", "hallway door"
+const BY_ITS_ROOM = new RegExp(`\\b(?:bed|bath|living|dining)\\s*rooms?\\s+(?:entrance|entry)\\s+$|\\bkitchens?\\s+(?:entrance|entry)\\s+$|\\bhall\\s*ways?\\s+$`, "i");
 
 // whether a PO asks for one of those doors: a list with no price for it says so
 const asksInsideDoor = (text: string): boolean => splitAt(flatten(text), SENTENCE).some(({ s }) => /\b(?:replac|install|new\b|broken|bust|damag|missing|crack|repair|fix)/i.test(s)
   && [...s.matchAll(/\bdoors?\b(?!\s*(?:handle|knob|lock|hinge|closer|frame|stop|saddle|strike|chain))/gi)].some((m) =>
-    new RegExp(AN_INSIDE, "i").test(s.slice(0, m.index)) || OF_AN_INSIDE.test(s.slice((m.index as number) + m[0].length))));
+    new RegExp(AN_INSIDE, "i").test(s.slice(0, m.index)) || OF_AN_INSIDE.test(s.slice((m.index as number) + m[0].length)) || (!THE_FRONT.test(s.slice(0, m.index)) && IN_ITS_ROOM.test(s.slice((m.index as number) + m[0].length)))));
 
 interface Hit { key: string; qty: number; said: boolean; at: number; scrape?: boolean }
 
@@ -400,6 +412,8 @@ const DOOR_ALONE = /^(?:[^a-z]|\b(?:the|an?|and|or|for|to|of|x|qty|each|ea|one|t
 const AND_REPLACE = /^\s*(?:please\s+)?(?:(?:it|door)\s+)?(?:(?:needs?|must|should|has|have|requires?|to|be|a|get)\s+)*(?:replac\w*|new)\b\s*(?:it|one|door|the\s+door|asap|as\s+needed|if\s+needed|immediately)?\s*$/i;   // "does not close, needs to be replaced"
 const onlyFixing = (clause: string, next: string): boolean => !AND_REPLACE.test(next) && (DOOR_FIX.test(clause.toLowerCase()) || (HAS_A_PART.test(clause) && !NEW_DOOR.test(clause)));
 
+const NOT_ONE_BEFORE = "|handle|saddle|stopper|jamb|track";       // "door handle" was a door too
+
 // (theirs: a Fairstead or Boulevard job. wet: how many rooms its paint and plaster are in, 0 when the PO doesn't tie them to one)
 function readList(text: string, opts: PriceMatchOpts & { book: PriceItem[]; theirs?: boolean; wet?: number }): PriceLineOut[] {
   const book = opts.book;
@@ -407,7 +421,10 @@ function readList(text: string, opts: PriceMatchOpts & { book: PriceItem[]; thei
   // "Court Ordered Repairs:" is a heading on the partner's POs, not repair
   // work, and "Security/Doors" is one the inspection software prints
   // ("4 bedroom 1.5 bath": the point in it ends no sentence. On their jobs a new line does)
-  const raw = flatten(opts.theirs ? (text || "").replace(/\s*\n\s*/g, "; ") : text || "").replace(/\bcourt\s*ordered\s*(?:repairs?|work)\s*[:\-]\s*|\bsecurity\s*\/\s*doors\b/gi, "").replace(/\b(\d)\.5\s*(?=ba(?:ths?)?\b)/gi, "$1 ").trim();
+  const raw = flatten(opts.theirs ? (text || "").replace(/\s*\n\s*/g, "; ") : text || "").replace(/\bcourt\s*ordered\s*(?:repairs?|work)\s*[:\-]\s*|\bsecurity\s*\/\s*doors\b/gi, "").replace(/\b(\d)\.5\s*(?=ba(?:ths?)?(?:\s*rooms?)?\b)/gi, "$1 ")
+    .replace(TWO_DOOR, " ").replace(/\bnext\s+door\b(?:\s+to\b)?/gi, "next to")
+    .replace(/,\s*(lobby|basement)\b(?=\s*(?:[.;,]|$))/gi, " $1")      // "electrical strike, lobby": where it is
+    .replace(/\b\d{2,3}\s*(?:"|''|in(?:ch(?:es)?)?\.?)?\s*[x×]\s*\d{2,3}\b(?:\s*(?:"|''|in(?:ch(?:es)?)?\b\.?))?(?=[^.;\n]*\bdoors?\b)/gi, " ").trim();      // "new 36x80 door" is one door, not eighty
   if (!raw) return [];
   // they don't do two coats — one is what an apartment is quoted at, unless the
   // PO itself asks for two and is paying for two
@@ -431,16 +448,18 @@ function readList(text: string, opts: PriceMatchOpts & { book: PriceItem[]; thei
     const found: { key: string; at: number; end: number; hit: string; cl: number; own: boolean }[] = [];
     for (const p of book) {
       let re: RegExp;
-      try { re = new RegExp(p.words, "gi"); } catch { continue; } // unusable wording is simply skipped
+      try { re = new RegExp(opts.before ? p.words.replace(NOT_ONE_BEFORE, "") : p.words, "gi"); } catch { continue; } // unusable wording is simply skipped
       const seenCl = new Set<number>();
       let m: RegExpExecArray | null;
       while ((m = re.exec(sent.s))) {
         if (m.index === re.lastIndex) re.lastIndex++;
         const cl = clOf(m.index);
         // ("bedroom door hinges" are the bedroom's: the word door between them changes nothing)
-        if (/^(?:door|hinge_)/.test(p.key)) {
-          const lead = sent.s.slice(0, m.index), on = p.key === "door" ? lead : lead.replace(/\bdoors?\s+(?:(?:is|has|a|the|loose|broken|missing|damaged|bent|new)\s+)*$/i, "");
-          if (NOT_THE_DOOR.test(on) || OF_AN_INSIDE.test(sent.s.slice(m.index + m[0].length))) continue;
+        if (!opts.before && /^(?:door|hinge_)/.test(p.key)) {
+          const lead = sent.s.slice(0, m.index), on = p.key === "door" ? lead : lead.replace(/\bdoors?\s+(?:(?:is|are|has|a|the|its|off|came|coming|fell|from|loose|broken|missing|damaged|bent|new)\s+)*$/i, "");
+          // (another partner's hinges stay as they were: the list has one price for all of them)
+          if (p.key === "door" && !THE_FRONT.test(lead) && IN_ITS_ROOM.test(sent.s.slice(m.index + m[0].length))) continue;
+          if ((p.key === "door" || opts.theirs) && (NOT_THE_DOOR.test(on) || BY_ITS_ROOM.test(on) || OF_AN_INSIDE.test(sent.s.slice(m.index + m[0].length)))) continue;
           // (the hinges of a gate are nobody's front door)
           if (opts.theirs && p.key !== "door" && /\bgates?\b/i.test(sent.s) && !/\bdoors?\b/i.test(sent.s)) continue;
         }
@@ -470,16 +489,16 @@ function readList(text: string, opts: PriceMatchOpts & { book: PriceItem[]; thei
       const has = (k: string) => inClause.some((x) => x.key === k);
       const drop = new Set<string>();
       // a door named next to its hardware is where the hardware goes
-      if (has("door") && (ON_A_DOOR.test(cl.s) || (opts.theirs && (onlyFixing(cl.s, ranges[ci + 1]?.s || "") || !(DOOR_ASKED.test(cl.s) || DOOR_ALONE.test(cl.s) || AND_REPLACE.test(ranges[ci + 1]?.s || ""))
+      if (has("door") && (ON_A_DOOR.test(cl.s) || (!opts.before && /\b(?:door\s*)?(?:knobs?|handles?)\b/i.test(cl.s) && !NEW_DOOR.test(cl.s)) || (opts.theirs && (onlyFixing(cl.s, ranges[ci + 1]?.s || "") || !(DOOR_ASKED.test(cl.s) || DOOR_ALONE.test(cl.s) || AND_REPLACE.test(ranges[ci + 1]?.s || ""))
         || (!NEW_DOOR.test(cl.s) && ON_THE.test(sent.s.slice(0, inClause.find((x) => x.key === "door")?.at))))))) drop.add("door");
       // a clause that only ever said "wall" or "ceiling" bills the plaster job
       // when something is being done to the surface — and never when what is
       // wrong is the fan hanging off it
       if (has("plaster") && !PLASTER_SAID.test(cl.s) && (!SURFACE_WORK.test(cl.s) || ON_A_SURFACE.test(cl.s))) drop.add("plaster");
-      // one location wins — but only when both variants matched: if one is
-      // switched off in Settings, the other stands on its own
-      if (has("hinge_lobby") && has("hinge_apt")) drop.add(/lobby/i.test(cl.s) ? "hinge_apt" : "hinge_lobby");
-      if (has("strike_lobby") && has("strike_bsmt")) drop.add(/lobby/i.test(cl.s) ? "strike_bsmt" : "strike_lobby");
+      // one location wins, also when it is switched off in Settings: that work
+      // waits for a person, and never goes out at the lobby's dearer price
+      if (has("hinge_lobby") || has("hinge_apt")) drop.add(/lobby/i.test(cl.s) ? "hinge_apt" : "hinge_lobby");
+      if (has("strike_lobby") || has("strike_bsmt")) drop.add(/lobby/i.test(cl.s) ? "strike_bsmt" : "strike_lobby");
       // the panic bar is one line — with the lever handle when the PO says so
       if (has("panic") || has("panic_lever")) {
         if (/lever/i.test(cl.s)) { drop.add("panic"); drop.add("lever"); } else drop.add("panic_lever");
@@ -488,7 +507,7 @@ function readList(text: string, opts: PriceMatchOpts & { book: PriceItem[]; thei
       // an apartment size only prices a whole apartment when the clause is
       // about painting one — "paint 2 bedrooms and the living room" isn't
       // ("cycle painting" is always the whole apartment)
-      const paintSized = /paint|coat/i.test(cl.s) && (/\b(?:apartments?|apt\b|units?)\b|\d\s*(?:\.\d)?\s*bath\b/i.test(cl.s) || (!!opts.theirs && /\bcycle\b/i.test(cl.s)));
+      const paintSized = /paint|coat/i.test(cl.s) && !(opts.theirs && /\b(?:bed\s*rooms?|br|bdrms?)\s+(?:in|at|of|for)\s+(?:the\s+)?(?:apt|apartment|unit)\b/i.test(cl.s)) && (/\b(?:apartments?|apt\b|units?)\b|\d\s*(?:\.\d)?\s*bath\b/i.test(cl.s) || (!!opts.theirs && /\bcycle\b/i.test(cl.s)));
 
       for (const x of inClause) {
         if (drop.has(x.key)) continue;
@@ -571,7 +590,7 @@ function readList(text: string, opts: PriceMatchOpts & { book: PriceItem[]; thei
       const trig = merged.get(b.key);
       if (!trig) continue;
       b.adds.forEach((add, i) => {
-        if (add === "paint_sf" && sized) return;
+        if ((add === "paint_sf" && sized) || !byKey.has(add)) return;      // (switched off in Settings: that line is never written)
         const addUnit = byKey.get(add)?.unit;
         // prep measured the same way as the work covers the same amount of it;
         // measured differently (rooms behind square feet), the PO's own room
@@ -596,8 +615,8 @@ function readList(text: string, opts: PriceMatchOpts & { book: PriceItem[]; thei
       let price = p.price2 !== undefined && coats === 2 ? p.price2 : p.price;
       // Plaster is $6 by the owner's word (the printed sheet's $5 is an old
       // price). Scrape wording still means the repair job and never bills
-      // below the wall-repair rate — and a plaster price raised by hand in
-      // Settings wins over everything.
+      // below the wall-repair rate — and a plaster price typed in Settings
+      // wins over everything.
       const scraped = (h.scrape || SCRAPED.test(text)) && h.key === "plaster";
       if (scraped) price = Math.max(price, byKey.get("wall_repair")?.price ?? 0);
       // A PO that says scrape is asking for the scraping too, so the line says
@@ -638,19 +657,32 @@ export const cleanLineWording = <T extends { description: string }>(items: T[]):
 // had no line for goes on to the list everybody shares.
 export function priceLinesForTexts(texts: string[], opts: PriceMatchOpts = {}): PriceLineOut[] {
   const book = opts.book || FOR_OTHERS;
-  const theirs = book.some((p) => p.sheet), sheet: SheetRead = theirs ? readPartnerSheet(texts, book, opts.about) : { lines: [], rest: texts, wet: [] };
+  const theirs = book.some((p) => p.sheet), sheet: SheetRead = theirs ? readPartnerSheet(texts, book, opts.about) : { lines: [], rest: opts.before ? texts : texts.map(askedFor), wet: [] };
   const shared = { ...opts, theirs, book: book.filter((p) => !p.sheet) };
-  const merged = new Map<string, PriceLineOut>(sheet.lines.map((l) => [l.key, l]));
+  const merged = new Map<string, PriceLineOut>(sheet.lines.map((l) => [l.key, l])), inRooms = new Map<string, Map<string, number>>();
   for (const [i, t] of sheet.rest.entries()) {
     for (const l of readList(t, { ...shared, wet: sheet.wet[i] })) {
-      const had = merged.get(l.key);
+      const had = merged.get(l.key), by = inRooms.get(l.key) || new Map<string, number>();
+      if (l.unit === "ROOM") { for (const [room, k] of sheet.wetIn?.[i] || []) by.set(room, Math.max(by.get(room) || 0, k)); inRooms.set(l.key, by); }
       if (!had) { merged.set(l.key, { ...l }); continue; }
-      had.qty = Math.max(had.qty, l.qty);
+      // ("paint bedroom" on the PO and "paint bathroom" typed under it are two rooms; the bedroom said twice is one)
+      had.qty = Math.max(had.qty, l.qty, [...by.values()].reduce((a, b) => a + b, 0));
       if (/^Scrape and /.test(l.description)) had.description = l.description;
     }
   }
+  // "cycle painting (1 bed apt)" and the row "cycle painting" are the one apartment, at its price
+  if (texts.length > 1 && [...merged.keys()].some((k) => /^paint_\d/.test(k))) merged.delete("paint_sf");
+  // the description's "repair wall 80 sq ft" and the row's "Plaster/Paint" are one plaster job: the words that carry the feet
+  const [a, b] = [merged.get("plaster"), merged.get("wall_repair")];
+  if ((theirs || (a && b && a.qty > 1 && a.qty === b.qty)) && a && b && texts.length > 1 && !sheet.rest.some((t, i) => { const ks = readList(t, { ...shared, bundle: false, wet: sheet.wet[i] }).map((l) => l.key); return ks.includes("plaster") && ks.includes("wall_repair"); })) merged.delete(a.qty > b.qty ? "wall_repair" : "plaster");
   return [...merged.values()];
 }
+// On a Fairstead or Boulevard PO, the work neither list has a line for
+export const unpricedWork = (texts: string[], book: PriceItem[]): { what: string; noun: string }[] => {
+  if (!book.some((p) => p.sheet)) return [];
+  const shared = book.filter((p) => !p.sheet);
+  return (readPartnerSheet(texts, book).left || []).filter((x) => !readList(x.what, { book: shared, theirs: true, bundle: false }).length);
+};
 export const priceLinesFor = (text: string, opts: PriceMatchOpts = {}): PriceLineOut[] => priceLinesForTexts([text], opts);
 
 // which price-list lines a description already stands for — so work a PO
@@ -670,7 +702,8 @@ export const soleKey = (description: string, book?: PriceItem[], about?: string[
 // ---- laying the price list over a job's lines ----
 // Shared by the phone upload, "Price from list", the re-read, and the email
 // intake, so a PO becomes the same lines whichever way it came in.
-export interface JobLine { description: string; qty: number; unit: string; unit_price: number; key?: string; base?: string }
+// (key: the price-list line it is. own: its price is the PO's or a person's, and the list never changes it)
+export interface JobLine { description: string; qty: number; unit: string; unit_price: number; key?: string; base?: string; own?: boolean }
 export const PLACEHOLDER = 1;                       // "$1.00" on a PO means "price me", not a price
 export const realPrice = (n: unknown) => Number(n) > PLACEHOLDER;
 const WET = ["plaster", "wall_repair", "popcorn", "sheetrock"];
@@ -685,18 +718,61 @@ const sameText = (a: string, b: string) => plain(a) === plain(b);
 const lineKey = (it: JobLine, bk: PriceItem[], about?: string[]): string | null =>
   it.key || (about && bk.some((p) => p.sheet) ? soleKey(it.description, bk, about) : null)
   || bk.find((p) => sameText(p.description, it.description))?.key || soleKey(it.description, bk, about) || (it.base ? soleKey(it.base, bk, about) : null);
+// The keys the lines on a job carry, for telling whose job it is: a line under
+// Fairstead's and Boulevard's own name counts as theirs, typed or read off a
+// letter. (Their own name, at their own price: "Electrician" alone is anybody's word.)
+export const jobKeys = (items: { description: string; unit_price: number; key?: string }[], list: PriceItem[]): (string | undefined)[] =>
+  items.map((it) => it.key || list.find((p) => p.sheet && sameText(p.description, it.description) && (/[,:]/.test(p.description) || same(p.price, Number(it.unit_price))))?.key);
 const ROOM_WORK = [...WET, "primer", "paint_sf"];
 const BY_THE_WALL = ["plaster", "wall_repair", "primer", "paint_sf"];      // what a wall at one price already has in it
 
-// A Fairstead or Boulevard job can hold a line the old list wrote for work
-// their own sheet now has a line for: plaster, primer and paint where the
-// sheet has a wall at one price, the apartment door where it was a closet's.
-// The two never sit side by side, or the job is billed twice. "Price from
-// list" swaps the old one out, but only as the portal left it: with square
-// feet on it, or typed by hand, it stays and the job goes on being priced its
-// way. Opening a job swaps nothing.
-const roomOf = (key: string): string => key.split("_")[1];
+// ---- the lines the portal wrote itself, and what a person made of them ----
+// A line is as the portal left it when its price is one the list has had, and
+// its count is the one the PO's words gave. A price or a count somebody
+// changed, or square feet somebody measured, makes the line theirs.
+const ONE_PLASTER = ["plaster", "wall_repair"];
+const FORMER: Record<string, number[]> = { plaster: [5], primer: [125] };       // what the list said before
+const same = (a: number, b: number): boolean => Math.abs(a - b) < 0.005;
+const listPrices = (k: string, bk: PriceItem[]): number[] => [
+  ...[bk, PRICE_BOOK].flatMap((b) => b.filter((p) => p.key === k || (k === "plaster" && p.key === "wall_repair")).flatMap((p) => [p.price, p.price2, p.others])), ...(FORMER[k] || []),
+].filter((x): x is number => x !== undefined);
 const measured = (it: JobLine): boolean => normUnit(it.unit || "") !== "EACH" && normUnit(it.unit || "") !== "ROOM" && Number(it.qty) > 1;
+const asLeft = (it: JobLine, onJob: JobLine[], was: PriceLineOut[], about: string[], bk: PriceItem[]): boolean => {
+  if (!it.key || it.own || measured(it) || !listPrices(it.key, bk).some((x) => same(x, Number(it.unit_price)))) return false;
+  const said = was.find((l) => l.key === it.key)?.qty ?? 1, qty = Number(it.qty) || 0;
+  return qty === said || (normUnit(it.unit || "") === "ROOM" && qty === roomsIn(about.join(". "))) || (qty < said && onJob.filter((x) => x.key === it.key).length > 1);
+};
+// the list's own name for a line, now or before, at the start of these words;
+// what comes after it ("…(master bedroom)") is a person's, null when the words are not the list's
+const afterName = (d: string, k: string, bk: PriceItem[]): string | null => {
+  for (const name of [bk, PRICE_BOOK].flatMap((b) => b.filter((p) => p.key === k).map((p) => p.description))) {
+    const m = d.match(new RegExp(`^[^a-z0-9]*(?:scrape\\s+and\\s+)?${(name.match(/[a-z0-9]+/gi) || []).join("[^a-z0-9]*")}s?(?![a-z0-9])`, "i"));
+    if (m) return d.slice(m[0].length).trimEnd();
+  }
+  return null;
+};
+
+const wordsOf = (t: string): string[] => ((t || "").toLowerCase().match(/[a-z0-9.]+/g) || []).map((w) => w.replace(/\.+$/, "").replace(/(.{3})s$/, "$1")).filter(Boolean);
+// What "Price from list", and opening a job, read: the PO's words, and the
+// words on its lines. A line the portal wrote under the list's own name stays
+// out, so "Primer" can never read as a fresh painting order.
+export const buttonTexts = (description: string, items: JobLine[], bk: PriceItem[], who: JobAbout): string[] => {
+  const theirs = onPartnerSheet({ ...who, keys: jobKeys(items, bk) }), lines = items.filter((it) => it.description.trim() && !isTaxLine(it.description));
+  // (words the PO has already are not said twice: "Replace 2 doors" over the line "Replace 2 doors" is two)
+  const has = new Set(wordsOf(description)), typed = lines.filter((it) => !it.key).map((it) => it.description).filter((d) => theirs || !wordsOf(d).every((w) => has.has(w)));
+  // the PO's own words on a line that was priced ("replace the 2 closet doors", at the apartment door's price)
+  const row = lines.filter((it) => !!it.key && (theirs || it.key === "door") && afterName(it.description, it.key, bk) === null).map((it) => it.description);
+  return (theirs ? [description, [...typed, ...row].join("\n")] : [[description, ...typed].filter(Boolean).join(". "), row.join(". ")]).map((x) => (x || "").trim()).filter(Boolean);
+};
+
+// A job can hold a line the old list wrote for work that reads differently
+// now: plaster, primer and paint where Fairstead's and Boulevard's sheet has a
+// wall at one price, the apartment door where it was a closet's or a cabinet's.
+// The two never sit side by side, or the job is billed twice. "Price from
+// list" takes the old one off, but only as the portal left it: a line somebody
+// changed stays, and the job goes on being priced its way. Opening a job
+// swaps nothing.
+const roomOf = (key: string): string => key.split("_")[1];
 // More walls than the room is worth: "4 bedroom walls" by the wall is three
 // times the price of the whole bedroom, so that one is a person's to price.
 const tooMany = (key: string, qty: number, bk: PriceItem[]): boolean => {
@@ -706,54 +782,115 @@ const tooMany = (key: string, qty: number, bk: PriceItem[]): boolean => {
 // what is priced by the wall or by the room already, on this job
 const flatLines = (items: JobLine[], bk: PriceItem[], about?: string[]): string[] =>
   items.filter((it) => realPrice(it.unit_price)).map((it) => lineKey(it, bk, about) || "").filter(isFlat);
-function makeWay(text: string | string[], onJob: JobLine[], bk: PriceItem[], opts: { bundle?: boolean; refresh?: boolean }): { lines: PriceLineOut[]; existing: JobLine[] } {
-  const about = Array.isArray(text) ? text : [text], read = (book: PriceItem[]) => priceLinesForTexts(about, { book, bundle: opts.bundle ?? true });
-  if (!bk.some((p) => p.sheet)) return { lines: read(bk), existing: onJob };
-  // "HQS Inspection Failure" kept as a line at no price is only a heading
-  let existing = opts.refresh ? onJob.filter((it) => realPrice(it.unit_price) || !isHqsHeading(it.description)) : onJob;
+function makeWay(about: string[], onJob: JobLine[], bk: PriceItem[], opts: { bundle?: boolean; refresh?: boolean; opening?: boolean }): { lines: PriceLineOut[]; existing: JobLine[] } {
+  const onAJob = !!opts.refresh || !!opts.opening;
+  const shared = bk.filter((p) => !p.sheet), theirs = shared.length < bk.length;
+  const read = (book: PriceItem[], more: PriceMatchOpts = {}) => priceLinesForTexts(about, { book, bundle: opts.bundle ?? true, ...more });
   const has = (ls: PriceLineOut[], k: string | null) => ls.some((l) => l.key === k);
+  // what these words became before Fairstead's and Boulevard's sheet, and the doors inside an apartment, were read apart
+  const was = opts.refresh ? read(shared, { before: true }) : [], left = (it: JobLine) => asLeft(it, onJob, was, about, bk);
+  // "HQS Inspection Failure" kept as a line at no price is only a heading
+  let existing = theirs && opts.refresh ? onJob.filter((it) => realPrice(it.unit_price) || !isHqsHeading(it.description)) : onJob;
+  let lines: PriceLineOut[];
 
   // ---- walls, ceilings and rooms ----
-  const priced = flatLines(existing, bk, about), wet = existing.filter((it) => ROOM_WORK.includes(lineKey(it, bk, about) || ""));
-  const swap = !!opts.refresh && wet.every((it) => !!it.key && !measured(it));
-  let lines = read(wet.length && !swap && !priced.length ? bk.filter((p) => !isFlat(p.key)) : bk);
-  // (a job priced by the wall already takes no plaster, primer or paint beside it either)
-  if (priced.length && !lines.some((l) => l.key === "sheetrock" || l.key === "popcorn")) lines = lines.filter((l) => !BY_THE_WALL.includes(l.key));
-  if (lines.some((l) => isFlat(l.key))) {
-    existing = existing.filter((it) => {
-      if (wet.includes(it)) return has(lines, it.key || null);
-      // "bathroom wall" and "bathroom ceiling" typed in with no price, and the two together are the whole bathroom's line
-      const k = opts.refresh && !it.key && !realPrice(it.unit_price) && !measured(it) ? lineKey(it, bk, about) : null;
-      return !k || !isFlat(k) || has(lines, k) || !lines.some((l) => isFlat(l.key) && roomOf(l.key) === roomOf(k));
-    });
-    // a room already on the job at one of its flat prices isn't billed a second way
-    lines = lines.filter((l) => !isFlat(l.key) || priced.includes(l.key) || !priced.some((k) => roomOf(k) === roomOf(l.key)));
+  if (!theirs) lines = read(bk);
+  else {
+    const priced = flatLines(existing, bk, about), wet = existing.filter((it) => ROOM_WORK.includes(lineKey(it, bk, about) || ""));
+    const swap = !!opts.refresh && wet.every(left);
+    lines = read(wet.length && !swap && !priced.length ? bk.filter((p) => !isFlat(p.key)) : bk);
+    // (priced a person's way: only what the old list had for it goes beside it)
+    if (opts.refresh && wet.length && !swap) lines = lines.filter((l) => !ROOM_WORK.includes(l.key) || has(was, l.key));
+    // (a job priced by the wall already takes no plaster, primer or paint beside it either)
+    if (priced.length && (onAJob || !lines.some((l) => l.key === "sheetrock" || l.key === "popcorn"))) lines = lines.filter((l) => !BY_THE_WALL.includes(l.key) || existing.some((it) => it.key === l.key));
+    if (lines.some((l) => isFlat(l.key))) {
+      // a room already on the job at one of its flat prices isn't billed a second way. But "Bathroom
+      // wall" typed in, with no price, beside the bathroom ceiling the portal put there: the button
+      // reads that room afresh, and it is the whole bathroom's price
+      const flatOf = (it: JobLine): string => { const k = lineKey(it, bk, about) || ""; return isFlat(k) ? k : ""; };
+      const inRoom = (room: string, withPrice: boolean) => existing.filter((it) => realPrice(it.unit_price) === withPrice && flatOf(it) && roomOf(flatOf(it)) === room);
+      const afresh = new Set(opts.refresh ? lines.filter((l) => isFlat(l.key)).map((l) => roomOf(l.key)).filter((room) => { const on = inRoom(room, true); return on.length > 0 && on.every(left) && inRoom(room, false).some((it) => !it.key); }) : []);
+      lines = lines.filter((l) => !isFlat(l.key) || priced.includes(l.key) || afresh.has(roomOf(l.key)) || !priced.some((k) => roomOf(k) === roomOf(l.key)));
+      existing = existing.filter((it) => !realPrice(it.unit_price) || !flatOf(it) || !afresh.has(roomOf(flatOf(it))) || has(lines, flatOf(it)));
+      existing = existing.filter((it) => {
+        if (wet.includes(it)) return has(lines, it.key || null) || (onAJob && !swap);      // (typed, measured or priced by a person: they stay)
+        // "bathroom wall" and "bathroom ceiling" typed in with no price, and the two together are the whole bathroom's line
+        const k = opts.refresh && !it.key && !realPrice(it.unit_price) && !measured(it) ? lineKey(it, bk, about) : null;
+        return !k || !isFlat(k) || has(lines, k) || !lines.some((l) => l.key === `hqs_${roomOf(k)}_room`);
+      });
+    }
   }
 
-  // ---- a closet's or a bedroom's door that was priced as the apartment's ----
-  const here = existing.map((it) => lineKey(it, bk, about));
-  const inside = lines.filter((l) => isInsideDoor(l.key) && !here.includes(l.key));
-  const door = has(lines, "door") ? [] : existing.filter((it) => it.key === "door");
-  if (inside.length && door.length) {
-    if (!opts.refresh) lines = lines.filter((l) => !inside.includes(l));
-    // the PO's own words stay on the job and take their own price; the line that is only the list's name for a door goes
-    else existing = existing.flatMap((it) => (!door.includes(it) ? [it] : sameText(it.description, bk.find((p) => p.key === "door")?.description || "") ? [] : [{ ...it, key: undefined, unit_price: 0 }]));
+  // ---- an apartment's price covers its painting ----
+  // the primer and paint by the room that the portal wrote go; priced by a person, they are the painting
+  const sized = (l: PriceLineOut) => /^paint_\d/.test(l.key);
+  if (lines.some(sized)) {
+    const byRoom = existing.filter((it) => ["primer", "paint_sf"].includes(it.key || lineKey(it, bk, about) || "") && realPrice(it.unit_price));
+    if (byRoom.some((it) => (it.key || lineKey(it, bk, about)) === "paint_sf")) {
+      if (opts.refresh && byRoom.every(left)) existing = existing.filter((it) => !byRoom.includes(it) || has(lines, it.key || null));
+      else lines = lines.filter((l) => !sized(l));
+    }
   }
+  if (!opts.refresh) return { lines, existing };
+
+  // "Plaster" and "Scrape and plaster" are one plaster job: the line of it the portal added itself goes, the PO's own words stay
+  const once = ONE_PLASTER.filter((k) => has(lines, k)), both = existing.filter((it) => ONE_PLASTER.includes(it.key || ""));
+  if (once.length === 1 && ONE_PLASTER.every((k) => both.some((it) => it.key === k)) && both.every(left)) {
+    const extra = both.filter((it) => afterName(it.description, it.key || "", bk) === ""), go = extra.length < both.length ? extra : extra.slice(1);
+    existing = existing.filter((it) => !go.includes(it)).map((it) => (both.includes(it) ? { ...it, key: once[0] } : it));
+  }
+
+  // ---- everything else the old list wrote ----
+  let missing = false;
+  for (const k of [...new Set(existing.map((it) => it.key || ""))]) {
+    const then = was.find((l) => l.key === k), now = lines.find((l) => l.key === k), mine = existing.filter((it) => it.key === k);
+    if (!then) continue;                          // not off the PO's words: a person asked for it
+    if (now) {
+      // "Door replacement" and "Front door replacement" under "Bedroom door is broken": the first is the bedroom's now
+      const other = (it: JobLine): string | null => (mine.length > 1 && left(it) && afterName(it.description, k, bk) === null ? soleKey(it.description, bk, about) : null);
+      existing = existing.map((it) => { const o = mine.includes(it) ? other(it) : null; if (!o || o === k || !has(lines, o)) return it; const { key: _k, ...words } = it; void _k; return { ...words, qty: 1, unit_price: 0 }; });
+      // "2 closet doors and 1 apartment door" was three apartment doors: a count nobody touched comes down to the one
+      if (now.qty < then.qty && mine.length === 1 && left(mine[0])) existing = existing.map((it) => (it === mine[0] ? { ...it, qty: now.qty } : it));
+      continue;
+    }
+    if (k.startsWith("paint_") && lines.some(sized)) continue;
+    // "Plaster" and "Scrape and plaster" are one plaster job: a second line of it the portal added itself goes, the PO's own words stay
+    if (ONE_PLASTER.includes(k) && ONE_PLASTER.some((x) => existing.some((it) => it.key === x && x !== k))) {
+      existing = existing.filter((it) => !mine.includes(it) || !left(it) || afterName(it.description, k, bk) !== "");
+      continue;
+    }
+    // the new lines for the same work: their own names read as this one, the old way
+    const instead = lines.filter((l) => bk.some((p) => p.key === l.key && p.sheet) && priceLinesForTexts([l.description], { book: shared, bundle: false, before: true }).some((x) => x.key === k));
+    // (the new lines are on the job already, at their price: what is left under the old name is work of its own)
+    if (instead.length && instead.every((l) => existing.some((o) => o.key === l.key && !mine.includes(o) && realPrice(o.unit_price)))) continue;
+    if (!mine.every(left)) { lines = lines.filter((l) => !instead.includes(l)); continue; }
+    existing = existing.flatMap((it) => {
+      if (!mine.includes(it)) return [it];
+      const tail = afterName(it.description, k, bk);
+      if (tail === null) {
+        // the PO's own words stay on the job, to take their own price; words that ask for two things already have their lines
+        // (and so do words the portal has under its own name on the next line)
+        const ks = keysIn(it.description, bk, about), onIts = (x: string) => existing.some((o) => o !== it && o.key === x && realPrice(o.unit_price));
+        if (ks.length && ks.every((x) => has(lines, x) && (ks.length > 1 || onIts(x)))) return [];
+        const { key: _k, ...words } = it; void _k;
+        return [{ ...words, qty: 1, unit_price: 0 }];
+      }
+      if (tail && instead.length === 1) lines = lines.map((l) => (l.key === instead[0].key ? { ...l, description: `${l.description}${tail}` } : l));
+      if (!instead.length) missing = true;
+      return [];
+    });
+  }
+  // the line went, and nothing on the job says any more what the work is
+  if (missing && about[0] && !existing.some((it) => !realPrice(it.unit_price)) && lines.every((l) => has(was, l.key)))
+    existing = [...existing, { description: about[0].slice(0, 300), qty: 1, unit: normUnit(unitFor(about[0])), unit_price: 0 }];
   return { lines, existing };
 }
 
 export function mergePricedLines(text: string | string[], onJob: JobLine[], bk: PriceItem[],
   opts: { bundle?: boolean; refresh?: boolean; opening?: boolean; fillOnly?: boolean; prepOnly?: boolean } = {}): JobLine[] {
-  const about = Array.isArray(text) ? text : [text];
-  let { lines, existing } = makeWay(text, onJob, bk, opts);
+  const about = Array.isArray(text) ? text : [text], onAJob = !!opts.refresh || !!opts.opening;
+  const { lines, existing } = makeWay(about, onJob, bk, opts);
   if (lines.length === 0) return existing;
-  // an apartment's price covers its painting: the paint line by the room the
-  // list wrote before goes when the button is pressed, and stays alone if not
-  const isSized = (l: PriceLineOut) => /^paint_\d/.test(l.key);
-  if (lines.some(isSized) && existing.some((it) => it.key === "paint_sf")) {
-    if (opts.refresh) existing = existing.filter((it) => it.key !== "paint_sf");
-    else lines = lines.filter((l) => !isSized(l));
-  }
   // on a PO that priced its own rows, the work a priced row NAMES is paid for
   // in that row: "bedroom wall scrape plaster paint $800" already has its
   // painting (and the primer under it), so no prep goes beside it
@@ -771,82 +908,172 @@ export function mergePricedLines(text: string | string[], onJob: JobLine[], bk: 
   // remembers its own price-list line; one typed by hand or read off a PO is
   // matched only when it reads as exactly one line and nothing else, so
   // nothing gets silently swallowed or doubled.
+  // On a job already here, a line a person priced bills everything it names
+  // ("scrape, plaster and paint the ceiling, $650"), and a bare name is the
+  // part itself ("Smoke detector, $333"): none of it goes on a second time.
   const ofSheet = (k: string): boolean => bk.some((p) => p.key === k && p.sheet);
-  const covered = new Map<string, number>();
-  const again = new Map<string, number[]>(); // the rows after the first that ask for the same thing
+  const standsFor = (it: JobLine): string[] => {
+    const k = lineKey(it, bk, about);
+    if (!onAJob || it.key || !realPrice(it.unit_price)) return k ? [k] : [];
+    const ks = new Set([...(k ? [k] : []), ...keysIn(it.description, bk, about)]);
+    if (!ks.size) for (const d of [`Replace ${it.description}`, `${it.description} broken`, `${it.description} leaking`, `${it.description} peeling`]) keysIn(d, bk, about).forEach((x) => ks.add(x));
+    if (ONE_PLASTER.some((k) => ks.has(k))) ONE_PLASTER.forEach((k) => ks.add(k));
+    return [...ks];
+  };
+  const rowsOf = new Map<string, number[]>();     // the lines on the job for each of the list's
+  // (plaster on the job is plaster, "Plaster" or "Scrape and plaster": the other one never goes beside it)
+  const plastered = onAJob && existing.some((it) => ONE_PLASTER.includes(it.key || "") && realPrice(it.unit_price));
   existing.forEach((it, i) => {
     if (isTaxLine(it.description)) return; // paperwork: covers no work
-    const k = lineKey(it, bk, about);
-    if (k && !covered.has(k)) covered.set(k, i);
-    else if (k) again.set(k, [...(again.get(k) || []), i]);
+    for (const k of standsFor(it)) rowsOf.set(k, [...(rowsOf.get(k) || []), i]);
   });
-  const out = [...existing];
+  // (…and the row that says it the other way is that same line)
+  for (const [x, y] of [ONE_PLASTER, [...ONE_PLASTER].reverse()]) if (!onAJob && lines.some((l) => l.key === x) && !lines.some((l) => l.key === y) && !rowsOf.has(x) && rowsOf.has(y)) rowsOf.set(x, rowsOf.get(y) || []);
+  const out: JobLine[] = [...existing];
+  const hasPrice = existing.some((it) => realPrice(it.unit_price) && !isTaxLine(it.description));
+  let wetNow = false;                             // plaster typed in with no price, and priced just now
   for (const l of lines) {
-    const at = covered.get(l.key);
-    if (at === undefined) {
+    const rows = rowsOf.get(l.key) || [], isPrep = l.key === "primer" || l.key === "paint_sf";
+    if (!rows.length) {
       // A PO that priced its own table is the agreement — nothing new goes
       // beside it, EXCEPT the prep a wet trade always carries: plaster is
       // never billed without its primer and paint.
-      const isPrep = l.key === "primer" || l.key === "paint_sf";
       if (opts.fillOnly && !(opts.prepOnly && isPrep)) continue;
       if (opts.fillOnly && isPrep && (allIn || paidFor.has(l.key))) continue;
-      // a job already here, only being opened: Fairstead's and Boulevard's
-      // sheet prices the lines it has and puts none of its own beside them
-      if (opts.opening && ofSheet(l.key)) continue;
+      // a job already here, only being opened: nothing goes beside a price
+      // that is on it, but the primer and paint for plaster typed in since.
+      // Fairstead's and Boulevard's own lines come by the button alone
+      if (opts.opening && (ofSheet(l.key) || (hasPrice && !(isPrep && wetNow)))) continue;
+      if (plastered && ONE_PLASTER.includes(l.key)) continue;
       out.push({ description: l.description, qty: l.qty, unit: l.unit, unit_price: l.unit_price, key: l.key });
-      covered.set(l.key, out.length - 1);
+      rowsOf.set(l.key, [out.length - 1]);
       continue;
     }
-    const it = out[at];
     // a line that says nothing but the trade's own name follows the list's
     // wording — that is how "Plaster" picks up its "Scrape and" on a repair
     // job. A PO's own sentence matches neither name and keeps its words.
     // (on Fairstead's and Boulevard's own lines the PO's words say which
     // bedroom, so they stay even on a line the portal priced)
     const names = [bk, PRICE_BOOK].map((b) => b.find((p) => p.key === l.key)?.description || "");
-    const takesName = (!!it.key && !ofSheet(l.key)) || [l.description, ...names].some((d) => sameText(it.description, d));
+    const takesName = (it: JobLine): boolean => (!!it.key && !ofSheet(l.key)) || [l.description, ...names].some((d) => sameText(it.description, d));
+    const priced = rows.filter((i) => realPrice(out[i].unit_price)), open = rows.filter((i) => !priced.includes(i));
     // a line the portal put there follows the list; a price the PO stated
-    // stays the PO's, because that one is the agreement
-    if (realPrice(it.unit_price)) {
-      // a line that already carries a price of its own is the PO's or theirs
-      // — re-pricing only touches lines the portal itself wrote, and only
-      // their wording and price: the unit and the count on a job already in
-      // the portal are never changed from here
-      if (opts.refresh && it.key) out[at] = { ...it, description: takesName ? l.description : it.description, unit_price: l.unit_price };
+    // stays the PO's, because that one is the agreement: re-pricing only
+    // touches lines the portal itself wrote, and only their wording and price
+    for (const i of priced) {
+      const it = out[i];
+      if (opts.refresh && it.key && !it.own) out[i] = { ...it, description: takesName(it) ? l.description : it.description, unit_price: l.unit_price };
       // a hand-typed "Plaster" that someone also priced by hand still takes
       // the list's wording ("Scrape and plaster") — the typed price stays
-      else if ((opts.refresh || opts.opening) && !it.key && takesName) out[at] = { ...it, description: l.description, key: l.key };
-      continue;
+      else if (onAJob && !it.key && takesName(it)) out[i] = { ...it, description: l.description, key: l.key, ...(same(Number(it.unit_price), l.unit_price) ? {} : { own: true }) };
     }
-    // a wall at one flat price never multiplies the square feet someone
-    // measured: that line waits for a person
-    if (isFlat(l.key)) {
-      const own = Number(it.qty) > 1 ? Number(it.qty) : l.qty;
-      if (own !== l.qty && (normUnit(it.unit || "") !== "EACH" || tooMany(l.key, own, bk))) continue;
-      out[at] = { ...it, description: takesName ? l.description : it.description, unit: l.unit, unit_price: l.unit_price, qty: own, key: l.key };
-      continue;
+    // The first line with no price takes the list's. With a price for this
+    // work on the job already, one with no price is only the PO saying it
+    // again, unless the PO asks for more of them than are priced, or somebody
+    // put a count of its own on it.
+    let more = ofSheet(l.key) && priced.length ? l.qty - priced.reduce((s, i) => s + (Number(out[i].qty) || 0), 0) : 0;
+    const own = (row: JobLine): number => (Number(row.qty) > 1 ? Number(row.qty) : priceLinesFor(row.description, { book: bk, bundle: false, about }).find((x) => x.key === l.key)?.qty || 1);
+    const fill = !priced.length ? open.slice(0, 1) : open.filter((i) => (Number(out[i].qty) > 1 && i < priced[0] ? true : more >= 1 ? ((more -= own(out[i])), true) : false));
+    for (const at of fill) {
+      const it = out[at];
+      if (WET.includes(l.key)) wetNow = true;
+      // a wall at one flat price never multiplies the square feet someone
+      // measured: that line waits for a person
+      if (isFlat(l.key)) {
+        const count = Number(it.qty) > 1 ? Number(it.qty) : priced.length ? own(it) : l.qty;
+        if (count !== l.qty && (normUnit(it.unit || "") !== "EACH" || tooMany(l.key, count, bk))) continue;
+        out[at] = { ...it, description: takesName(it) ? l.description : it.description, unit: l.unit, unit_price: l.unit_price, qty: count, key: l.key };
+        continue;
+      }
+      // …and the same for anything of theirs with one price for the job: 60 square
+      // feet of bathroom tiles is one bathroom, never sixty. A PO's row becomes
+      // that one; a line somebody typed the feet on waits for them
+      if (ofSheet(l.key) && normUnit(l.unit) === "EACH" && measured(it)) {
+        if (!onAJob) out[at] = { ...it, unit: l.unit, unit_price: l.unit_price, qty: l.qty, key: l.key };
+        continue;
+      }
+      let qty = Number(it.qty) > 1 ? it.qty : priced.length ? own(it) : l.qty;
+      // "closet door, bedroom 1" and "closet door, bedroom 2" on rows of their
+      // own are the two doors the PO asks for: each row bills its own, never
+      // the whole count on the first and another on the next
+      const rest = ofSheet(l.key) && !priced.length ? open.slice(1) : [];
+      if (rest.length) {
+        qty = Math.max(own(it), l.qty - rest.reduce((s, i) => s + own(out[i]), 0));
+        for (const i of rest) if (!(normUnit(l.unit) === "EACH" && measured(out[i]))) out[i] = { ...out[i], unit: l.unit, unit_price: l.unit_price, qty: own(out[i]), key: l.key };
+      }
+      out[at] = { ...it, description: takesName(it) ? l.description : it.description, unit: ofSheet(l.key) ? l.unit : it.unit || l.unit, unit_price: l.unit_price, qty, key: it.key || l.key };
     }
-    // …and the same for anything of theirs with one price for the job: 60 square
-    // feet of bathroom tiles is one bathroom, never sixty. A PO's row becomes
-    // that one; a line somebody typed the feet on waits for them
-    if (ofSheet(l.key) && normUnit(l.unit) === "EACH" && measured(it)) {
-      if (!opts.opening && !opts.refresh) out[at] = { ...it, unit: l.unit, unit_price: l.unit_price, qty: l.qty, key: l.key };
-      continue;
-    }
-    let qty = Number(it.qty) > 1 ? it.qty : l.qty;
-    // "closet door, bedroom 1" and "closet door, bedroom 2" on rows of their
-    // own are the two doors the PO asks for: each row bills its own, never
-    // the whole count on the first and another on the next
-    const rest = ofSheet(l.key) ? again.get(l.key) || [] : [];
-    if (rest.length) {
-      const own = (row: JobLine): number => (Number(row.qty) > 1 ? Number(row.qty) : priceLinesFor(row.description, { book: bk, bundle: false, about }).find((x) => x.key === l.key)?.qty || 1);
-      qty = Math.max(own(it), l.qty - rest.reduce((s, i) => s + own(out[i]), 0));
-      for (const i of rest) if (!realPrice(out[i].unit_price) && !(normUnit(l.unit) === "EACH" && measured(out[i]))) out[i] = { ...out[i], unit: out[i].unit || l.unit, unit_price: l.unit_price, qty: own(out[i]), key: l.key };
-    }
-    out[at] = { ...it, description: takesName ? l.description : it.description, unit: it.unit || l.unit, unit_price: l.unit_price, qty, key: it.key || l.key };
   }
-  return out.filter((it) => it.description.trim());
+  // (an empty line somebody just added to a job is theirs to fill in)
+  return onAJob ? out : out.filter((it) => it.description.trim());
 }
+
+// ---- "Price from list" on a job already here ----
+// The lines go in marked with their place, so a line that was kept is known
+// from one that was added, whatever was done to its words, count or price.
+export interface PricedJob {
+  items: JobLine[];
+  changed: boolean;      // something on the job is different now
+  added: number; gone: number; repriced: number;
+  byFoot: string[];      // left at no price: square feet on something with one price
+  waiting: string[];     // left at no price: the list has nothing for it, or a person has to look
+  covered: string[];     // left at no price: an HQS wall or room on the job has it in its price already
+  byHand: number;        // priced by a person, at another price than the list's
+}
+export function priceJob(texts: string[], before: JobLine[], bk: PriceItem[], opts: { refresh?: boolean; opening?: boolean }): PricedJob {
+  type Marked = JobLine & { at?: number };
+  const after = mergePricedLines(texts, before.map((it, at): Marked => ({ ...it, at })), bk, opts) as Marked[];
+  const items = after.map(({ at: _at, ...it }) => { void _at; return it; });
+  const kept = after.filter((it) => it.at !== undefined), was = (it: Marked): JobLine => before[it.at as number];
+  const moved = kept.filter((it) => !same(Number(it.unit_price) || 0, Number(was(it).unit_price) || 0) || Number(it.qty) !== Number(was(it).qty));
+  const added = after.length - kept.length, gone = before.length - kept.length;
+  const open = items.filter((it) => Number(it.qty) > 0 && it.description.trim() && !realPrice(it.unit_price) && !isTaxLine(it.description));
+  const onList = (it: JobLine) => bk.find((p) => p.key === lineKey(it, bk, texts));
+  const flats = flatLines(items, bk, texts), names = (xs: JobLine[]) => xs.map((it) => it.description.trim());
+  const covered = open.filter((it) => { const k = lineKey(it, bk, texts) || ""; return (BY_THE_WALL.includes(k) && flats.length > 0) || (isFlat(k) && flats.includes(`hqs_${roomOf(k)}_room`)); });
+  const byFoot = open.filter((it) => { const p = onList(it); return !covered.includes(it) && !!p?.sheet && p.unit === "EACH" && measured(it); });
+  return {
+    items, added, gone, repriced: moved.length,
+    changed: added > 0 || gone > 0 || moved.length > 0 || kept.some((it) => it.description !== was(it).description || (it.unit || "") !== (was(it).unit || "")),
+    byFoot: names(byFoot), covered: names(covered), waiting: names(open.filter((it) => !byFoot.includes(it) && !covered.includes(it))),
+    byHand: items.filter((it) => { const k = realPrice(it.unit_price) && (!it.key || it.own) && !isTaxLine(it.description) ? lineKey(it, bk, texts) : null; return !!k && !listPrices(k, bk).some((x) => same(x, Number(it.unit_price))); }).length,
+  };
+}
+// What it did, in words. Nothing is said that did not happen, and a line left
+// for a person is named, with what to do about it.
+export function pricedSays(r: PricedJob, opening = false): string {
+  const line = (n: number) => `${n} line${n === 1 ? "" : "s"}`;
+  const short = (d: string) => { const x = d.split(/[:;\n]/)[0].replace(/\s+/g, " ").trim(); return x.length > 40 ? `${x.slice(0, 40).trim()}\u2026` : x; };
+  const list = (xs: string[]) => `${xs.slice(0, 2).map(short).join(", ")}${xs.length > 2 ? ` and ${xs.length - 2} more` : ""}`;
+  const did = opening ? (r.changed ? "Priced off the quantities on the job. Check the lines before invoicing." : "")
+    : r.gone && r.added ? `${line(r.gone)} swapped for ${line(r.added)} from the price list. Check them before invoicing.`
+      : r.gone ? `${line(r.gone)} taken off: the price list has that work on another line. Check them before invoicing.`
+        : r.added || r.repriced ? `${[r.added ? `${line(r.added)} added` : "", r.repriced ? `${r.repriced} re-priced` : ""].filter(Boolean).join(" \u00b7 ")} from the price list. Check them before invoicing.`
+          : r.byFoot.length || r.waiting.length || r.covered.length ? "The rest already matches the price list."
+            : `Already matching the price list. ${r.changed ? "Only the wording was brought up to date." : "Nothing to change."}`;
+  const left = [
+    r.byFoot.length ? `Left for you: ${list(r.byFoot)}. The list has one price for that, not by the square foot, so set its quantity to 1 and tap Price from list again.` : "",
+    r.covered.length ? `${list(r.covered)} ${r.covered.length === 1 ? "has" : "have"} no price of ${r.covered.length === 1 ? "its" : "their"} own: the HQS price on the job already covers that.` : "",
+    r.waiting.length ? `Still needs a price from you: ${list(r.waiting)}.` : "",
+    !opening && r.byHand ? `${r.byHand === 1 ? "A price" : `${r.byHand} prices`} typed by hand ${r.byHand === 1 ? "was" : "were"} left alone.` : "",
+  ];
+  return [did, ...left].filter(Boolean).join(" ");
+}
+// the same lines, whichever copy of the job they came from (the database hands their parts back in another order)
+export const sameLines = (a: JobLine[], b: JobLine[]): boolean => a.length === b.length && a.every((x, i) =>
+  x.description === b[i].description && (x.unit || "") === (b[i].unit || "") && (x.key || "") === (b[i].key || "") && (Number(x.qty) || 0) === (Number(b[i].qty) || 0) && (Number(x.unit_price) || 0) === (Number(b[i].unit_price) || 0));
+// A letter of ours read back in: a line under one of Fairstead's and Boulevard's
+// own names is that line, in its own unit, so nothing is priced beside it again
+export const asListed = (items: JobLine[], list: PriceItem[]): JobLine[] => {
+  const keys = jobKeys(items, list);
+  return items.map((it, i) => {
+    const p = it.key ? undefined : list.find((x) => x.sheet && x.key === keys[i]);
+    return p ? { ...it, key: p.key, unit: normUnit(p.unit), ...(same(p.price, Number(it.unit_price)) ? {} : { own: true }) } : it;
+  });
+};
+// more of one thing than any apartment has: square feet typed in the wrong box
+export const MOST_OF_ONE = 12;
+export const soldByThePiece = (key: string | undefined, bk: PriceItem[]): boolean => !!key && bk.some((p) => p.key === key && p.sheet && p.unit === "EACH");
 
 // ---- the lines on a job, held to the way the work is billed ----
 // Paint and primer are by the room, plaster and sheetrock by the square
@@ -881,7 +1108,7 @@ export function normalizeJobLines(items: JobLine[], text: string, bk: PriceItem[
     // stays that, never one room at the list's price
     // (an HQS wall at the PO's own price is one wall, not one square foot, and
     // so are two of anything of theirs that comes back on our letter at the list's price)
-    if (realPrice(it.unit_price) && !it.key) return { ...it, key: k, ...(p.sheet && p.unit === "EACH" && ((isFlat(k) && Number(it.qty) <= 1) || Math.abs(Number(it.unit_price) - p.price) < 0.005) ? { unit: "EACH" } : {}) };
+    if (realPrice(it.unit_price) && !it.key) return { ...it, key: k, ...(same(p.price, Number(it.unit_price)) ? {} : { own: true }), ...(p.sheet && p.unit === "EACH" && ((isFlat(k) && Number(it.qty) <= 1) || Math.abs(Number(it.unit_price) - p.price) < 0.005) ? { unit: "EACH" } : {}) };
     const u = normUnit(it.unit || "");
     const want = p.unit === "SF" ? "SF" : p.unit === "ROOM" ? "ROOM" : "EACH";
     if (u === want || (want === "SF" && u === "LF")) {
@@ -940,18 +1167,16 @@ export function linesFromPoRead(f: { desc: string; scope: string; rows: { descri
   // Whose job it is decides whose prices it gets. Our own letter coming back
   // signed names no partner, and then the lines on it say whose it is.
   const who = { partner: f.partner, bill_to: f.billBlock };
-  const bk = bookFor(list, {
-    ...who, unit: f.punit, text: [f.desc, f.scope, ...f.rows.map((r) => r.description)].join(". "),
-    keys: f.partner && !onPartnerSheet(who) ? [] : f.rows.map((r) => list.find((p) => p.sheet && sameText(p.description, r.description))?.key),
-  });
+  const bk = bookFor(list, { ...who, unit: f.punit, text: [f.desc, f.scope, ...f.rows.map((r) => r.description)].join(". "), keys: jobKeys(f.rows, list) });
   // and a "row" that is only a date or a form label is not work at all
-  const junkRow = (d: string) => isHqsHeading(d) || /^\s*(?:access|scheduled?|start|work|due|order(?:ed)?)\s*date\b/i.test(d) || /^\s*date\b/i.test(d) || !/[A-Za-z]{3}/.test(d);
+  // (nor is "HQS Inspection Failure", unless the PO puts its price there)
+  const junkRow = (d: string, price: number) => (isHqsHeading(d) && !realPrice(price)) || /^\s*(?:access|scheduled?|start|work|due|order(?:ed)?)\s*date\b/i.test(d) || /^\s*date\b/i.test(d) || !/[A-Za-z]{3}/.test(d);
   // A PO's Sales Tax, Subtotal and Total rows are its paperwork, not work: the
   // invoice adds the tax once, under the total. Kept as a line, the tax was
   // billed twice (lib/paperwork.ts). Taken off once, here, so none of what
   // follows (the placeholder test, the lines, the words the list prices) ever
   // sees them.
-  const rows = splitPaperwork(f.rows.filter((r) => !junkRow(r.description))).work;
+  const rows = splitPaperwork(f.rows.filter((r) => !junkRow(r.description, r.unit_price))).work;
   // a PO whose printed total is the $1 placeholder has priced nothing — any
   // row that arrives with a price on it there is a misread (a date, a line
   // number), never an agreement. Rows that each say $1 are the same
@@ -965,8 +1190,14 @@ export function linesFromPoRead(f: { desc: string; scope: string; rows: { descri
   // (on their own jobs each row is a sentence: one row's bedroom is not the next
   // one's. And 2 in the Qty box beside "bedroom wall" is two walls)
   const theirs = bk.some((p) => p.sheet), aRow = (r: { description: string; qty: number; uom?: string }): string =>
-    (theirs && Number.isInteger(r.qty) && r.qty > 1 && r.qty <= 12 && normUnit(r.uom || "") === "EACH" ? r.description.replace(/\b(walls?|ceilings?)\b/i, `$1 x${r.qty}`) : r.description);
-  const said = [...new Set([f.desc, f.scope, rows.map(aRow).join(theirs ? "\n" : " ")].map((x) => (x || "").trim()).filter(Boolean))];
+    (theirs && Number.isInteger(r.qty) && r.qty > 1 && r.qty <= 12 && normUnit(r.uom || "") === "EACH"
+      ? (/\b(?:walls?|ceilings?)\b/i.test(r.description) ? r.description.replace(/\b(walls?|ceilings?)\b/i, `$1 x${r.qty}`)
+        : !/\d/.test(r.description) && onlyTrades(r.description.replace(/\b(?:bath|bed)\s*rooms?\b/gi, " ")) ? r.description.replace(/\b(bath|bed)\s*rooms?\b/i, `${r.qty} $1rooms`).replace(/\b(bath|bed)\s*room\b/gi, "$1rooms") : r.description)
+      : r.description);
+  // (another partner's rows run on, a wrapped line being one sentence, but a row that is a line of the list is one by itself)
+  const listed = (r: { description: string }): boolean => bk.some((p) => sameText(p.description, r.description));
+  const inRows = theirs ? rows.map(aRow).join("\n") : rows.map((r, i) => `${i ? (listed(r) || listed(rows[i - 1]) ? ". " : " ") : ""}${r.description}`).join("");
+  const said = [...new Set([f.desc, f.scope, inRows].map((x) => (x || "").trim()).filter(Boolean))];
   // an HQS wall, ceiling or room comes out as the sheet's own line, counted
   // over the whole PO, so the row that says it again is not kept beside it
   const flat = bk.some((p) => isFlat(p.key)) && priceLinesForTexts(said, { book: bk }).some((l) => isFlat(l.key));
@@ -992,6 +1223,12 @@ export function linesFromPoRead(f: { desc: string; scope: string; rows: { descri
     // a placeholder the list had no answer for is work still to be priced —
     // showing it as a dollar would put "$1.00" on a proposal
     .map((it) => (Number(it.unit_price) === PLACEHOLDER ? { ...it, unit_price: 0 } : it));
+  // beside work that has its price, what no list has one for goes on the job
+  // too, at no price, so it isn't missed (a line that waits already says it,
+  // and a PO with its own prices is the whole deal)
+  if (theirs && !unreadable && !poPriced && priced.some((it) => realPrice(it.unit_price))) for (const x of unpricedWork(said, bk)) {
+    if (!priced.some((it) => !realPrice(it.unit_price) && it.description.toLowerCase().includes(x.noun))) priced.push({ description: x.what, qty: 1, unit: normUnit(unitFor(x.what)), unit_price: 0 });
+  }
   const sub = (xs: JobLine[]) => xs.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.unit_price) || 0), 0);
   const lineSub = sub(priced);
   // the PO priced its rows and the list still added to them (the primer and

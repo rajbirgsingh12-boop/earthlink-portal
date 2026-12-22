@@ -191,9 +191,10 @@ const KEY_WORDS: Record<string, string[]> = {
 // plain words that carry no meaning of their own in a measurement text
 const FILLER = new Set(["the", "a", "an", "of", "for", "is", "are", "was", "about", "approx", "approximately", "around", "total", "totals", "all", "in", "on", "at", "to", "it", "its", "ok", "okay", "measurements", "measurement", "measure", "measured", "medidas", "medida", "mide", "son", "es", "de", "del", "la", "el", "los", "las", "en", "por", "para", "un", "una", "unos", "unas", "y", "and", "sq", "ft", "feet", "foot", "sf", "sqft", "square", "pies", "cuadrados", "cuadrado", "lf", "linear", "lin", "p2", "ft2", "area", "areas", "job", "po", "here", "aqui", "whole", "entire", "throughout", "apartment", "apt", "room", "rooms", "cuarto", "cuartos", "wall", "walls", "pared", "paredes", "ceiling", "ceilings", "techo", "techos", "bedroom", "bedrooms", "bathroom", "bathrooms", "bath", "kitchen", "living", "livingroom", "hallway", "hall", "closet", "foyer", "recamara", "recamaras", "dormitorio", "bano", "banos", "cocina", "sala", "pasillo", "with", "con", "sin", "no", "yes", "si", "thanks", "gracias", "please", "porfavor", "favor"]);
 const STOP = new Set([...FILLER, "existing", "new", "repairs", "repair", "throughout", "damaged", "areas", "area", "and", "or", "per", "each", "with", "small", "large", "removal", "remove", "install", "replace", "work", "labor", "material", "materials"]);
+// ("Bedroom floor tiles: cracked, damaged, loose" is its floor tiles, and a name never ends on "and")
 const shortName = (d: string): string => {
-  const words = (d || "").replace(/\(.*?\)/g, " ").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
-  const name = words.slice(0, 3).join(" ");
+  const words = (d || "").replace(/\(.*?\)/g, " ").replace(/^\s*[:,;]+/, "").split(/[:,;]/)[0].replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
+  const name = words.slice(0, 3).join(" ").replace(/\s+(?:and|or|of|the|for|with)$/i, "");
   return name.length > 40 ? name.slice(0, 40).trimEnd() : name;
 };
 const NAME_BY_KEY: Record<string, string> = { plaster: "Plaster", wall_repair: "Scrape and plaster", popcorn: "Popcorn ceiling", sheetrock: "Sheetrock", paint_sf: "Paint", primer: "Primer" };
@@ -393,6 +394,9 @@ export function parseMeasures(body: string, lines: MeasureLine[], expecting: boo
     if (!withUnit && (!expecting || !onlyNumbers)) return sums.size ? finish(sums, lines) : { kind: "none" };
     // a number beside a named line's number ("plaster 120 sf, 300 total"): which line is the loose one for?
     if (sums.size) return { kind: "ask", why: "which", qty: nums[0].qty };
+    // "ceiling 120 sf" on an HQS job: that ceiling is one price, so the feet are
+    // never put on the floor tiles just because they are the only line by the foot
+    if (opts.flat && withUnit) return { kind: "ask", why: "noline", qty: nums[0].qty };
     if (lines.length === 0) return { kind: "ask", why: "noline", qty: nums[0].qty };
     const blank = lines.filter((l) => !l.has);
     const target = blank.length === 1 ? blank[0] : lines.length === 1 ? lines[0] : null;

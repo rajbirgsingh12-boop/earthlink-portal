@@ -26,15 +26,15 @@ import Toast, { useFlash } from "@/components/Toast";
 import { scrollTo, stagger } from "@/lib/motion";
 import { applyMeasure } from "@/lib/measure";
 import { useLive } from "@/lib/useLive";
-import { findDupe, DUPE_COLS } from "@/lib/po";
+import { findDupe, borrowPartner, DUPE_COLS } from "@/lib/po";
 import { INVOICE_FLOOR, insertJob, subtotalOf, intakePoFile, claimInvoiceNo, noMoney } from "@/lib/pactIntake";
 import { COMPANY } from "@/lib/company";
 import { workLines, splitPaperwork, hasPaperwork, paperworkRepair, isBilled, exactTotal } from "@/lib/paperwork";
 import { useNumBuffer } from "@/lib/numBuffer";
 import { shrinkImage } from "@/lib/shrinkImage";
 import { parsePactPoText, type PactPoFields, type PoItem } from "@/lib/parsePactPo";
-import { priceLinesFor, soleKey, keysIn, normUnit, loadPrices, attnFrom, DEFAULT_ATTN, type PriceItem, type PriceStore, cleanLineWording, unitFor, mergePricedLines, linesFromPoRead, bookFor, PRICE_BOOK } from "@/lib/priceBook";
-import { isFlat, type JobAbout } from "@/lib/partnerSheet";
+import { priceLinesFor, normUnit, loadPrices, attnFrom, DEFAULT_ATTN, type PriceItem, type PriceStore, cleanLineWording, unitFor, mergePricedLines, linesFromPoRead, bookFor, PRICE_BOOK, buttonTexts, jobKeys, priceJob, pricedSays, sameLines, asListed, soldByThePiece, MOST_OF_ONE } from "@/lib/priceBook";
+import { isFlat } from "@/lib/partnerSheet";
 
 // the remembered rows go in before the first paint (on the server there is no paint to beat)
 const useBeforePaint = typeof window === "undefined" ? useEffect : useLayoutEffect;
@@ -42,7 +42,8 @@ const useBeforePaint = typeof window === "undefined" ? useEffect : useLayoutEffe
 // `base` is a PO row's wording before its wrapped line was added — a wrap can
 // name a second trade ("…and paint"), and then the row no longer reads as the
 // one price-list line it is. Kept so the list still recognises it.
-interface Item { description: string; qty: number; unit: string; unit_price: number; key?: string; base?: string; }
+// `own` is a price a person put on a line of the list: the list never changes it.
+interface Item { description: string; qty: number; unit: string; unit_price: number; key?: string; base?: string; own?: boolean; }
 interface Job {
   id: string; partner: string; development: string; job_number: string; description: string;
   amount: number; approved: boolean; work_done: boolean; invoice_sent: string | null;
@@ -378,17 +379,20 @@ export default function Pact() {
     const named = seg[0] && !/\d[\d\s().-]{6,}/.test(seg[0]) ? seg[0] : "";
     return { name: named, title: named ? seg[1] || "" : "" };
   };
-  const priceBook = async (): Promise<PriceItem[]> => {
-    if (book && Date.now() - book.at < 30_000) return book.items;
+  // `from`: the list as saved, the last good copy (this visit's, or the one
+  // kept on this phone) when it can't be read, or with neither the standard sheet
+  const readBook = async (): Promise<{ items: PriceItem[]; from: "saved" | "copy" | "standard" }> => {
+    if (book && Date.now() - book.at < 30_000) return { items: book.items, from: "saved" };
     const { items, ok, store } = await loadPrices();
-    if (!ok) {
-      // the saved list couldn't be read: say so rather than quietly pricing
-      // from the standard sheet with their own line items missing
-      flash("Couldn't read your saved line items. Using the standard sheet, so check the prices before sending anything.");
-      if (book) return book.items; // the last good copy (this visit's, or the one kept on this phone) beats the fallback
-      return items;
-    }
+    if (!ok) return book ? { items: book.items, from: "copy" } : { items, from: "standard" };
     keepBook(items, store, Date.now());
+    return { items, from: "saved" };
+  };
+  const OLD_COPY = "Couldn't read your saved line items just now, so these are the prices this phone had last. Check them before sending anything.";
+  const priceBook = async (): Promise<PriceItem[]> => {
+    const { items, from } = await readBook();
+    // say so rather than quietly pricing with their own line items missing
+    if (from !== "saved") flash(from === "copy" ? OLD_COPY : "Couldn't read your saved line items. Using the standard sheet, so check the prices before sending anything.");
     return items;
   };
 
@@ -398,64 +402,82 @@ export default function Pact() {
   // the merge itself lives in lib/priceBook.ts so the email intake prices a
   // PO the same way the phone does. Whose job it is decides whose prices it
   // gets: Fairstead and Boulevard have their own list, and an HQS sheet
-  const bookOf = async (j: Job, text: string): Promise<PriceItem[]> => {
-    const about: JobAbout = { partner: j.partner, bill_to: j.bill_to, unit: j.property_unit, text, keys: itemsOf(j).map((it) => it.key) };
-    return bookFor(await priceBook(), about);
-  };
+  const bookOf = (j: Job, text: string, list: PriceItem[]): PriceItem[] =>
+    bookFor(list, { partner: j.partner, bill_to: j.bill_to, unit: j.property_unit, text, keys: jobKeys(itemsOf(j), list) });
+  // the job as the page has it right now, for an Undo tapped seconds later
+  const jobsNow = useRef(jobs);
+  jobsNow.current = jobs;
+  // a save still on its way to the database lands first
+  const landed = (id: string): Promise<unknown> => (jobQueue.current[id] || Promise.resolve()).catch(() => null);
 
   // "Price from list" on a job already here
   const fillFromList = async (j: Job, auto = false) => {
-    if (!auto) setBusy(true, `price:${j.id}`);
+    if (!auto) {
+      setBusy(true, `price:${j.id}`);
+      (document.activeElement as HTMLElement | null)?.blur?.(); // (a number just typed is saved by leaving its box)
+    }
     try {
+      await landed(j.id);
+      const { items: list, from } = await readBook();
+      // their own prices can't be read and this phone has no copy of them:
+      // nothing is priced from the standard sheet behind their back
+      if (from === "standard") {
+        autoPriced.current.delete(j.id);
+        flash("Couldn't read your price list, so nothing was priced. Check your signal and try again.");
+        return;
+      }
       // Price against the database's copy, never this page's. A tab that sat
       // open while the other admin entered lines holds an old array — saving
       // from it would wipe their work, which is exactly what happened once.
-      const { data: liveRow } = await sb().from("pact_jobs").select("items,description,tax_pct,partner,bill_to,property_unit").eq("id", j.id).single();
-      const live = liveRow ? { ...j, ...(liveRow as Partial<Job>) } : j;
-      const before = itemsOf(live);
+      const { data: row } = await sb().from("pact_jobs").select("*").eq("id", j.id).single();
+      if (!row) {
+        autoPriced.current.delete(j.id);
+        flash("Couldn't read this job just now, so nothing was priced. Check your signal and try again.");
+        return;
+      }
+      const live = { ...j, ...(row as Job) }, before = itemsOf(live);
       // What gets priced: the PO's words PLUS every line a person typed in by
       // hand — Admin 2 writing "Plaster" over 130 SF is asking for the plaster
       // job, primer and paint included, and that stays true when someone
-      // typed the $6 in themselves. Only lines the portal itself wrote (they
-      // carry a key) stay out, so "Primer" can never read as a fresh painting
-      // order. A priced line's own PRICE is never changed by this — see the
-      // merge — only its wording and what belongs beside it.
-      const typed = workLines(before)
-        .filter((it) => !it.key && it.description.trim())
-        .map((it) => it.description);
-      const text = [live.description || "", ...typed].filter(Boolean).join(". ");
+      // typed the $6 in themselves (lib/priceBook buttonTexts). A price a
+      // person put on a line is never changed by this, see the merge: only
+      // its wording and what belongs beside it.
+      const texts = buttonTexts(live.description || "", before, list, live);
       // the lines as they are, priced — never a line's unit or quantity changed
       // here: a job someone entered by hand stays the way they entered it (the
       // by-the-room rules run when a PO is first read in, lib/priceBook linesFromPoRead).
       // Opening a job only fills what has no price yet: a new price on the
       // list, or a new line on it, reaches a job already here by the button.
-      const bk = await bookOf(live, text);
-      const next = mergePricedLines(text, before, bk, auto ? { opening: true } : { refresh: true }) as Item[];
-      const line = (n: number) => `${n} line${n === 1 ? "" : "s"}`;
-      // (only the button takes lines off: old ones the partner's own sheet has its own line for)
-      const kept = auto ? before : before.filter((b) => next.some((n) => (b.key ? n.key === b.key : n.description === b.description || (!!n.key && n.key === soleKey(b.description, bk)))));
-      const gone = before.length - kept.length, added = next.length - kept.length;
-      const changed = gone ? 0 : next.filter((n, i) => i < before.length && (n.unit_price !== before[i].unit_price || n.description !== before[i].description)).length;
-      // an HQS wall is one price however big it is, so a line somebody
-      // measured is never multiplied by it: they decide which way it bills
-      const left = !auto && next.some((it) => !realPrice(it.unit_price) && isFlat(soleKey(it.description, bk) || ""))
-        ? " An HQS wall or room is one flat price, so the line in square feet was left for you." : "";
-      if (!gone && !added && !changed) {
-        if (!auto) flash(left ? left.trim() : "Already matching the price list. Nothing to change.");
+      // Only the button takes lines off: old ones the partner's own sheet has its own line for.
+      const done = priceJob(texts, before, bookOf(live, texts.join(". "), list), auto ? { opening: true } : { refresh: true });
+      const says = [pricedSays(done, auto), from === "copy" ? OLD_COPY : ""].filter(Boolean).join(" ");
+      if (!done.changed) {
+        if (!auto) flash(says);
         return;
       }
       // the invoice already went out at the old total: that never changes without a yes
-      if (!auto && isBilled(j) && !window.confirm("This job is already marked invoiced or paid. Pricing it from the list changes its lines and its total. Go ahead?")) return;
+      if (isBilled(live) && (auto || !window.confirm("This job is already marked invoiced or paid. Pricing it from the list changes its lines and its total. Go ahead?"))) return;
+      const next = done.items as Item[];
       setItems(live, next, true, auto);
-      if (gone) {
-        flashWithUndo(`${line(gone)} swapped for ${line(added)} from the price list. Check them before invoicing.${left}`, () => setItems({ ...live, items: next }, before, true));
-        return;
-      }
-      flash(auto
-        ? "Priced off the quantities on the job. Check the lines before invoicing."
-        : [added > 0 ? `${line(added)} added` : "", changed > 0 ? `${changed} re-priced` : ""]
-            .filter(Boolean).join(" · ") + ` from the price list. Check them before invoicing.${left}`);
+      if (auto) flash(says); else flashWithUndo(says, () => putBack(live, next));
     } finally { if (!auto) setBusy(false); }
+  };
+  // Undo, seconds after "Price from list": the lines as they were, and the
+  // job's total with them (it may have been typed by hand). What was changed
+  // since is never written over.
+  const putBack = (was: Job, wrote: Item[]) => {
+    const now = jobsNow.current.find((x) => x.id === was.id);
+    if (!now) return;
+    if (!sameLines(itemsOf(now), wrote)) { flash("A line was changed after that, so the lines were left as they are now."); return; }
+    const rate = taxRate(was), listed = exactTotal(workLines(wrote)) * (1 + rate / 100);
+    const total = Number(now.amount) || 0, asWas = Number(was.amount) || 0;
+    // the tax or the total was changed since: the lines come back, and the total follows them
+    if (taxRate(now) !== rate || (Math.abs(total - listed) > 0.005 && Math.abs(total - asWas) > 0.005)) { setItems(now, itemsOf(was), true); return; }
+    void inOrder(was.id, async () => {
+      const money: Partial<Job> = { amount: was.amount, ...(was.list_subtotal === undefined ? {} : { list_subtotal: was.list_subtotal }) };
+      written.current[was.id] = { ...(written.current[was.id] || {}), ...money };
+      await patch(now, { items: itemsOf(was), ...money });
+    }).catch(() => null).then(() => { if (!jobQueue.current[was.id]) delete written.current[was.id]; });
   };
 
   // Opening a job pulls its CURRENT row before anything else happens — a page
@@ -469,6 +491,7 @@ export default function Pact() {
     if (!openId) return;
     let closed = false;
     (async () => {
+      await landed(openId);
       const { data } = await sb().from("pact_jobs").select("*").eq("id", openId).single();
       if (closed || !data) return;
       let fresh = data as Job;
@@ -490,7 +513,8 @@ export default function Pact() {
         sb().from("pact_jobs").update({ items: cleaned.items }).eq("id", fresh.id).then(() => null);
       }
       setJobs((prev) => prev.map((x) => (x.id === openId ? { ...x, ...fresh } : x)));
-      if (role !== "admin" || autoPriced.current.has(openId)) return;
+      // (what an invoice went out for is never changed by opening it)
+      if (role !== "admin" || isBilled(fresh) || autoPriced.current.has(openId)) return;
       const needs = itemsOf(fresh).some((it) => Number(it.qty) > 0 && it.description.trim() && !realPrice(it.unit_price));
       if (!needs) return;
       autoPriced.current.add(openId);
@@ -628,7 +652,7 @@ export default function Pact() {
       .map((it) => ({ description: it.description, qty: Number(it.qty), unit: it.unit, unit_price: Number(it.unit_price) || 0 }));
     if (lines.length === 0) {
       const words = j.description || "";
-      const seeded = mergePricedLines(words, [], await bookOf(j, words)) as Item[];
+      const seeded = mergePricedLines(words, [], bookOf(j, words, await priceBook())) as Item[];
       lines = seeded.map((it) => ({ description: it.description, qty: Number(it.qty) || 1, unit: it.unit, unit_price: Number(it.unit_price) || 0 }));
     }
     return {
@@ -1117,7 +1141,7 @@ export default function Pact() {
       if (Number(a.qty) === Number(b.qty)) continue;
       const listPrice = b.key ? bk.find((p) => p.key === b.key)?.price : undefined;
       // (how many walls an HQS PO means by "walls" is the same guess)
-      if ((normUnit(b.unit || "") !== "ROOM" && !isFlat(b.key)) || listPrice === undefined || Number(b.unit_price) !== listPrice) return false;
+      if ((normUnit(b.unit || "") !== "ROOM" && !(isFlat(b.key) && Number(b.qty) <= MOST_OF_ONE)) || listPrice === undefined || Number(b.unit_price) !== listPrice) return false;
       moved = true;
     }
     return moved;
@@ -1135,7 +1159,19 @@ export default function Pact() {
     // notice at the top of the page names them).
     const billedJob = isBilled(j);
     const split = persist && !billedJob ? splitPaperwork(items0) : null;
-    const items = split ? split.work : items0;
+    let items = split ? split.work : items0;
+    // The office measuring a wall and typing its square feet over a line that is
+    // one price for the whole wall would bill that price 40 times over, and the
+    // office sees no dollars to notice it by: a count no apartment has goes back
+    if (persist && !canPrice) {
+      const list = book?.items || PRICE_BOOK, had = beforeEdit.current[j.id] ?? itemsOf(j);
+      const fixed = items.map((it, i) => {
+        const w = had[i]?.key === it.key ? had[i] : had.find((x) => x.key === it.key);
+        return w && Number(it.qty) > MOST_OF_ONE && Number(w.qty) <= MOST_OF_ONE && soldByThePiece(it.key, list) ? { ...it, qty: w.qty, unit: w.unit } : it;
+      });
+      if (fixed.some((it, i) => it !== items[i])) flash("That line is counted by the piece, not by the square foot, so its quantity went back. Put the square feet in the notes.");
+      items = fixed;
+    }
     if (!persist && !beforeEdit.current[j.id]) beforeEdit.current[j.id] = itemsOf(j);
     setJobs((prev) => prev.map((x) => (x.id === j.id ? { ...x, items } : x)));
     setInvJob((prev) => (prev && prev.id === j.id ? { ...prev, items } : prev));
@@ -1179,6 +1215,18 @@ export default function Pact() {
       written.current[j.id] = { ...(written.current[j.id] || {}), ...others };
       await patch(jj, p, true);
     }).catch(() => null).then(() => { if (!jobQueue.current[j.id]) delete written.current[j.id]; });
+  };
+
+  // Lines saved from the editor. A price a person types over a line of the list
+  // is theirs, and "Price from list" leaves it alone from then on; the box
+  // cleared, or the list's own price typed in, hands the line back to the list
+  const commitLines = (j: Job, items: Item[]) => {
+    const had = beforeEdit.current[j.id] ?? itemsOf(j), list = book?.items || PRICE_BOOK;
+    setItems(j, had.length !== items.length ? items : items.map((it, i) => {
+      if (!it.key || Number(it.unit_price) === Number(had[i].unit_price)) return it;
+      const { own: _own, ...line } = it; void _own;
+      return realPrice(it.unit_price) && !list.some((p) => p.key === it.key && [p.price, p.price2, p.others].includes(Number(it.unit_price))) ? { ...line, own: true } : line;
+    }), true);
   };
 
   // A paper the portal made gets kept on the job, next to the PO and the
@@ -1376,6 +1424,7 @@ export default function Pact() {
       const { data: priorRows, error: le } = await sb().from("pact_jobs").select(`partner,bill_to,${DUPE_COLS}`).limit(5000);
       if (le) { flash("Couldn't check for duplicates. Nothing was created, try again."); return; }
       const prior = (priorRows || []) as (Job & { partner: string; bill_to?: string })[];
+      const list = book?.items || PRICE_BOOK;
       const made: Job[] = [];
       let skipped = 0, failed = 0, done = 0;
       for (const f of files) {
@@ -1387,14 +1436,8 @@ export default function Pact() {
           // already a job — on file, or made a moment ago from this same folder
           const probe = { po: parsed.po, address: parsed.address, property_unit: parsed.punit, amount: parsed.amount };
           if (findDupe(prior, probe) || findDupe(made, probe)) { skipped += 1; continue; }
-          let partner = "";
-          const street = parsed.billBlock.match(/\d+\s+[A-Za-z .]+/)?.[0] || "";
-          if (street) {
-            const re = new RegExp(`(^|[^0-9])${street.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i");
-            const hit = prior.find((p) => re.test(p.bill_to || ""));
-            if (hit) partner = hit.partner;
-          }
-          const seed: Item[] = workLines(parsed.rows).map((r) => ({ description: r.description, qty: r.qty, unit: r.uom || unitFor(r.description), unit_price: r.unit_price, ...(r.base ? { base: r.base } : {}) }));
+          const partner = borrowPartner(parsed, prior);
+          const seed: Item[] = asListed(workLines(parsed.rows).map((r) => ({ description: r.description, qty: r.qty, unit: r.uom || unitFor(r.description), unit_price: r.unit_price, ...(r.base ? { base: r.base } : {}) })), list);
           const { data: job, error } = await insertJob({
             partner, development: "", job_number: parsed.po, description: parsed.desc, amount: parsed.amount,
             po_number: parsed.po, po_date: parsed.poDate, address: parsed.address, property_unit: parsed.punit,
@@ -1829,7 +1872,7 @@ export default function Pact() {
                   {!canEdit && workLines(itemsOf(j)).length === 0 && <div className="empty">No lines yet.</div>}
                   {canEdit && (
                     <WorkLines items={itemsOf(j)} canPrice={canPrice} bufferKey={`${j.id}:wl`}
-                      onChange={(next) => setItems(j, next)} onCommit={(next) => setItems(j, next, true)}
+                      onChange={(next) => setItems(j, next)} onCommit={(next) => commitLines(j, next)}
                       flashWithUndo={flashWithUndo}
                       taxPct={canPrice ? taxRate(j) : undefined}
                       onTax={canPrice ? (n2) => {
@@ -1893,7 +1936,7 @@ export default function Pact() {
                   <div className="field flex items-center bg-paper font-mono font-semibold">{fmt(invTotal(j))}</div></div>
               </div>
               <WorkLines items={items} canPrice bufferKey={`${j.id}:inv`}
-                onChange={(next) => setItems(j, next)} onCommit={(next) => setItems(j, next, true)} flashWithUndo={flashWithUndo} />
+                onChange={(next) => setItems(j, next)} onCommit={(next) => commitLines(j, next)} flashWithUndo={flashWithUndo} />
           </Modal>
         );
       })()}

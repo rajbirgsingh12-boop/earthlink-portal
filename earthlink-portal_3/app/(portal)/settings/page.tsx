@@ -274,11 +274,15 @@ export default function Settings() {
     return () => window.removeEventListener("beforeunload", warn);
   }, [priceTouched]);
 
-  // what they typed in the search box, in any order: "door closet" finds the closet doors
-  const isFound = (p: PriceItem): boolean => {
-    const has = `${p.description} ${ovOf(p.key).description || ""} ${p.group}`.toLowerCase();
-    return priceFind.toLowerCase().split(/[^a-z0-9]+/).every((w) => has.includes(w));
+  // what they typed in the search box, in any order, one of a thing or many,
+  // as one word or two: "door closets" finds the closet doors, "sheetrock"
+  // finds Sheet rock, and a few things go by another name on the list
+  const OTHER_NAMES: Record<string, string> = { gfci: "gfi", alarm: "detector", fridge: "refrigerator", drywall: "sheetrock", doorknob: "lever", knob: "lever" };
+  const finds = (words: string): boolean => {
+    const has = words.toLowerCase().replace(/[^a-z0-9]/g, "");
+    return priceFind.toLowerCase().split(/[^a-z0-9]+/).map((w) => (w.length >= 4 ? w.replace(/s$/, "") : w)).every((w) => has.includes(w) || (!!OTHER_NAMES[w] && has.includes(OTHER_NAMES[w])));
   };
+  const isFound = (p: PriceItem): boolean => finds(`${p.description} ${ovOf(p.key).description || ""} ${p.group}`);
   // whose jobs a line is for, and what the partners' own sheet says when the price here is another one
   const isHqsGroup = (g: string) => (HQS_GROUPS as readonly string[]).includes(g);
   const noteFor = (p: PriceItem): string => {
@@ -753,11 +757,14 @@ export default function Settings() {
       {me && me.role === "admin" && (
         <Disclosure label="Line items & prices" sublabel="what a PO turns into" className="mt-4" open={priceOpen} onToggle={() => setPriceOpen(!priceOpen)}>
           <div className="card card-pad">
+            {/* locked while a save is on its way: what is typed during it would be wiped when it lands */}
+            <fieldset className="contents" disabled={priceSaving}>
             <div className="mb-2 text-[12px] text-inksoft">
               These are the lines a PO gets turned into. Upload a PO and whatever it asks for lands on the job and on the
               proposal, priced from here. Plaster brings its primer and paint along with it. Painting is priced per
-              apartment, one coat or two. The HQS lines are for Fairstead and Boulevard jobs whose PO says HQS: there a
-              wall, a ceiling or a whole room is one price, not by the square foot.
+              apartment, one coat or two. On a Fairstead or Boulevard PO that says HQS, a wall, a ceiling, a whole room or
+              a window takes its price from the HQS lines, and a wall is one price, not by the square foot. The other
+              HQS lines, such as doors, faucets and detectors, price any Fairstead or Boulevard job.
               {showWords ? " The wording box is what a PO has to say to pick that line: plain words, separated by commas, e.g. \"textured ceiling, stipple\"." : ""}
             </div>
             <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -767,7 +774,7 @@ export default function Settings() {
                 {showWords ? "Hide PO wording" : "Show PO wording"}
               </button>
             </div>
-            {!!priceFind.trim() && !PRICE_BOOK.some(isFound) && <div className="empty anim-fade mb-3">No line here says that. Add your own at the bottom.</div>}
+            {!!priceFind.trim() && !PRICE_BOOK.some(isFound) && !store.custom.some((c) => finds(`${c.description} ${c.words}`)) && <div className="empty anim-fade mb-3">No line here says that. Add your own at the bottom.</div>}
             {[...PRICE_GROUPS, ...HQS_GROUPS, CUSTOM_GROUP].map((g) => {
               const all = g === CUSTOM_GROUP ? [] : PRICE_BOOK.filter((p) => p.group === g);
               const rows = all.filter(isFound);
@@ -879,6 +886,7 @@ export default function Settings() {
               <button type="button" className="btn btn-ghost" disabled={!priceLoaded} onClick={() => { setStore(EMPTY_STORE); setPriceText({}); setPriceTouched(true); flash("Back to the sheet as it came. Save to keep it"); }}>Reset to the sheet</button>
               <span className="text-[12px] text-inksoft">Changes save from the bar below once you touch something.</span>
             </div>
+            </fieldset>
           </div>
         </Disclosure>
       )}

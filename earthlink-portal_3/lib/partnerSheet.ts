@@ -23,6 +23,7 @@ interface Rule {
   once?: boolean;            // one price, however many there are
   paint?: boolean;           // painting is the work itself, not a reason to skip it
   onDoor?: boolean;          // it goes on the front door: that door is not being replaced
+  place?: boolean;           // a place in the building: named alone, it takes the "Paint" that stands on a line of its own
 }
 type Line = [key: string, description: string, price: number, words: RegExp | null, how?: Omit<Rule, "words"> & { unit?: string; when?: PriceItem["when"] }];
 
@@ -43,15 +44,18 @@ const FILL = "(?:(?:replac\\w*|repair\\w*|install\\w*|fix\\w*|adjust\\w*|new|no|
 const g = (src: string) => new RegExp(src, "g");
 const HQS = { when: "hqs" as const };
 const CLOSET_DOOR = g(`\\bclosets?'?s?\\s+(?:in\\s+(?:the\\s+)?(?:\\w+\\s+){1,2}?)?${FILL}doors?\\b|\\bdoors?\\s*(?:of|on|to|for|from|in)\\s*(?:the\\s*)?(?:\\w+\\s+)?closets?\\b`);
-const CABINET_DOOR = g(`\\b(?:kitchens?\\s*)?(?:(?:base|wall|upper|lower|top|bottom)\\s*)?cabinets?,?\\s*${FILL}doors?\\b|\\bdoors?\\s*(?:of|on|to|for|from|in)\\s*(?:the\\s*)?(?:kitchen\\s*)?cabinets?\\b`);
+// ("replace cabinet and door", "new cabinets with doors" is the whole cabinet)
+const FILL_IN = FILL.replace("with|and|", ""), WITH_BAD = "(?:(?:with|and)\\s+(?=(?:(?:the|a|an|its?|one|two|both|\\d)\\s+)*(?:broken|damaged?|missing|loose|cracked|no)\\b))?";
+const CABINET_DOOR = g(`\\b(?:kitchens?\\s*)?(?:(?:base|wall|upper|lower|top|bottom)\\s*)?cabinets?,?\\s*${WITH_BAD}${FILL_IN}doors?\\b|\\bdoors?\\s*(?:of|on|to|for|from|in)\\s*(?:the\\s*)?(?:kitchen\\s*)?cabinets?\\b`);
+const ROOM_DOOR = /\b(?:(?:bath|bed|living)rooms?\s+(?:entrance|entry)\s+|kitchens?\s+(?:entrance|entry)\s+)?doors?\b/g;      // "bathroom entrance door" is the bathroom's
 // a door that sticks or won't latch wants an hour, not a new door: no price till a person looks
-export const DOOR_FIX = /^(?!.*\b(?:replac|new\b|install|chang|crack|damag|hole|missing|broken|bust|rott|split)).*\b(?:repair|fix(?!tur)|stick|stuck|latch|adjust|squeak|shav|rub(?!ber)|align|sag|clos(?:e|es|ing)\b|(?:hard|difficult)\s+to|(?:not|n't)\s+open|off\s+(?:the\s+|its\s+)?(?:track|hinge))/;
+export const DOOR_FIX = /^(?!.*\b(?:replac|new\b|install|chang|crack|damag|hole|missing|broken|bust|rott|split)).*\b(?:repair|fix(?!tur)|clean|wash|cut\b|cutting|trim(?!s)|shorten|remov|swing|opens\b|block|obstruct|stick|stuck|latch|adjust|squeak|shav|rub(?!ber)|align|sag|clos(?:e|es|ing)\b|(?:hard|difficult)\s+to|(?:not|n't)\s+(?:open|shut|lock|close|latch)|off\s+(?:the\s+|its\s+)?(?:track|hinge))/;
 const CLOSET_ROD = g(`\\bclosets?\\s+${FILL}(?:clothes?\\s*)?(?:rods?|poles?)\\b|\\bclothes?\\s*(?:rods?|poles?)\\b|\\b(?:rods?|poles?)\\s*(?:in|for|of)\\s*(?:the\\s*)?(?:\\w+\\s+)?closets?\\b`);
 const FLOORING = /\bfloor\s*coverings?\b|\blinoleum\b|\bvinyl\s*floor\w*|\bfloor(?:ing|s)?\s*(?:is\s*)?(?:curl\w*|ripp\w*|torn)\b/g;
 const TILES = /\b(?:floor\s*)?tiles?\b/g;
-const FAUCET = /\b(?:sinks?\s*)?faucets?\b/g;
-const HOOD = /\b(?:range\s*|stove\s*|kitchen\s*)?hoods?\b/g;
-const WINDOW = /\b(?:cracked\s*|broken\s*)?windows?\b(?!\s*(?:safety\s*)?(?:guards?|screens?|locks?|latch\w*|handles?|cranks?|gates?|shades?|blinds?|sills?|stops?|ac|a\s*c|air)\b)(?:\s*(?:panes?|glass))?/g;
+const FAUCET = /\b(?:vanity\s*)?(?:sinks?\s*)?faucets?\b/g;
+const HOOD = /\b(?:range\s*|stove\s*|kitchen\s*)?hoods?\b(?!\s*(?:filters?|lights?|bulbs?|knobs?|switch\w*|covers?|screens?|ducts?)\b)/g;
+const WINDOW = /\b(?:cracked\s*|broken\s*)?windows?\b(?!\s*(?:(?:is\s+|are\s+|has\s+|have\s+|with\s+|needs?\s+|a\s+|the\s+|its\s+)*(?:missing|broken|no|damaged|loose|torn|new)\s+(?:a\s+|the\s+|its\s+)?)?(?:safety\s*|child\s*)*(?:guards?|screens?|locks?|latch\w*|handles?|cranks?|gates?|shades?|blinds?|curtains?|sills?|stops?|balances?|ac|a\s*c|air)\b)(?:\s*(?:panes?|glass))?/g;
 const TRI_WING = /\b(?:windows?\s*)?tri\s*wing(?:\s*screws?)?\b/g;
 
 // ---- the lists ----
@@ -62,19 +66,19 @@ export const OTHER_WORK = "Floors, cabinets & other work";
 export const PARTNER_SHEET: PriceItem[] = [
   // ---- their private list: the lines ours didn't have ----
   ...lines("Doors & hardware", [
-    ["fb_interior_door", "Interior door", 450, /\bdoors?\b/g, { when: "private", rooms: ["bed", "bath", "kitchen", "living"], here: true, unless: DOOR_FIX, also: /\binterior\s*doors?\b(?:\s*and\s*(?:the\s*)?doors?\b(?:\s*(?:frames?|casings?|trims?|jambs?)\b)?)?/g }],
+    ["fb_interior_door", "Interior door", 450, ROOM_DOOR, { when: "private", rooms: ["bed", "bath", "kitchen", "living"], here: true, unless: DOOR_FIX, also: /\binterior\s*doors?\b(?:\s*and\s*(?:the\s*)?doors?\b(?:\s*(?:frames?|casings?|trims?|jambs?)\b)?)?/g }],
   ]),
   ...lines("Plaster & walls", [
     ["fb_mold", "Mold and mildew", 235, /\bmold[ys]?\b|\bmildew\w*/g, { when: "private", paint: true, once: true, unless: /\ballerg\w*|\basthma\w*/ }],
   ]),
   ...lines("Painting", [
-    ["fb_hall_paint", "Building hallway, paint", 1800, /\b(?:hall\s*ways?|halls?|corridors?)\b/g, { when: "building", paint: true, needs: /\bpaint\w*/, unless: /\b(?:plaster|scrap|skim)\w*/ }],
-    ["fb_landing_paint", "Stair hall landing, paint", 1250, /\b(?:stair\w*\s*)?(?:hall\s*)?landings?\b/g, { when: "building", paint: true, needs: /\bpaint\w*|^\W*\|[^|]*\|\W*$/, unless: /\b(?:plaster|scrap|skim)\w*/ }],
+    ["fb_hall_paint", "Building hallway, paint", 1800, /\b(?:hall\s*ways?|halls?|corridors?)\b/g, { when: "building", paint: true, needs: /\bpaint\w*/, place: true, unless: /\b(?:plaster|scrap|skim)\w*/ }],
+    ["fb_landing_paint", "Stair hall landing, paint", 1250, /\b(?:stair\w*\s*)?(?:hall\s*)?landings?\b/g, { when: "building", paint: true, needs: /\bpaint\w*/, place: true, unless: /\b(?:plaster|scrap|skim)\w*/ }],
   ]),
   ...lines(OTHER_WORK, [
     ["fb_tile_bath", "Bathroom floor tiles", 770, /\bfloor\s*tiles?\b|\btiles?\s*(?:on\s*)?(?:the\s*)?floor\b/g, { rooms: ["bath"], once: true }],
     ["fb_tile", "Floor tiles", 30, TILES, { unit: "SF", rooms: ["kitchen", "bed", "living", "hall", ""] }],
-    ["fb_cabinet", "Kitchen cabinet", 450, g(`\\b(?:kitchen\\s*)?(?:(?:base|wall|upper|lower|top|bottom)\\s*)?cabinets?\\b(?!,?\\s*(?:and\\s*)?${FILL}(?:doors?|drawers?|pulls?|knobs?|handles?|hinges?|shel(?:f|ves|ving))\\b)`), { rooms: ["kitchen", ""], needs: NEW }],
+    ["fb_cabinet", "Kitchen cabinet", 450, g(`\\b(?:kitchen\\s*)?(?:(?:base|wall|upper|lower|top|bottom)\\s*)?cabinets?\\b(?:\\s*(?:(?:and|with)\\s+(?:(?:the|its|their|new|all)\\s+)*doors?|with\\s+(?:(?:the|its|their|new|all)\\s+)*(?:shel(?:f|ves|ving)|drawers?)(?:\\s*(?:,|and)\\s*(?:shel(?:f|ves|ving)|drawers?|doors?))*)\\b|(?!,?\\s*(?:and\\s*)?${FILL}(?:doors?|drawers?|pulls?|knobs?|handles?|hinges?|shel(?:f|ves|ving))\\b))`), { rooms: ["kitchen", ""], needs: NEW }],
     ["fb_electrician", "Electrician", 130, /\belectricians?\b/g],
     ["fb_basement_clean", "Basement cleaning and sanitizing", 3, /\b(?:clean\w*|saniti[sz]\w*|disinfect\w*)\b[^.;]{0,30}\bbasement\b|\bbasement\b[^.;]{0,30}\b(?:clean\w*|saniti[sz]\w*|disinfect\w*)/g, { unit: "SF" }],
     // on both lists at the same price
@@ -107,8 +111,8 @@ export const PARTNER_SHEET: PriceItem[] = [
     ["hqs_bath_cup_holder", "Sink cup holder, replace", 90, /\b(?:sink\s*)?(?:cup|tooth\s*brush)\s*holders?(?:\s*cups?)?\b/g],
     ["hqs_bath_soap_dish", "Soap dish, replace", 100, /\bsoap\s*(?:dish(?:es)?|holders?|trays?)\b/g],
     ["hqs_bath_sink", "Bathroom sink and faucet, install", 395, /\bsinks?\s*(?:and|with)\s*(?:the\s*|a\s*|new\s*)*faucets?\b|\bfaucets?\s*and\s*(?:the\s*)?(?:bath\s*room\s*)?sinks?\b/g, { rooms: ["bath"], needs: NEW }],
-    ["hqs_bath_sink_cabinet", "Bathroom sink cabinet, repair or replace", 470, /\b(?:sinks?|vanity)\s*cabinets?\b|\bvanit(?:y|ies)\b/g, { rooms: ["bath", ""] }],
-    ["hqs_bath_door", "Bathroom door, replace", 390, /\bdoors?\b/g, { ...HQS, rooms: ["bath"], here: true, unless: DOOR_FIX }],
+    ["hqs_bath_sink_cabinet", "Bathroom sink cabinet, repair or replace", 470, /\b(?:sinks?|vanity)\s*cabinets?\b(?!\s*(?:doors?|drawers?|handles?|knobs?|pulls?|hinges?)\b)|\bvanit(?:y|ies)\b(?!\s*(?:cabinets?\s*)?(?:lights?|lighting|mirrors?|faucets?|tops?|doors?|drawers?|bulbs?|fixtures?|lamps?|handles?|knobs?|pulls?|hinges?|sinks?)\b)/g, { rooms: ["bath", ""] }],
+    ["hqs_bath_door", "Bathroom door, replace", 390, ROOM_DOOR, { ...HQS, rooms: ["bath"], here: true, unless: DOOR_FIX }],
     ["hqs_bath_fan", "Bathroom exhaust fan vent, not working", 90, /\bexhaust\s*(?:fans?|vents?)(?:\s*vents?)?\b|\bvent(?:ilation)?\s*(?:fans?|exhaust\s*fans?(?:\s*vents?)?)\b|\bventilation\b|\b(?:fans?|vents?)\b/g, { rooms: ["bath"] }],
   ]),
   ...lines(HQS_GROUPS[1], [
@@ -133,7 +137,7 @@ export const PARTNER_SHEET: PriceItem[] = [
     ["hqs_kitchen_wall", "Kitchen wall: repair, prime, plaster and paint", 300, null, HQS],
     ["hqs_kitchen_floor", "Kitchen floor covering: curled, loose, ripped, torn", 300, FLOORING, { ...HQS, rooms: ["kitchen"], once: true }],
     ["hqs_kitchen_window_screw", "Kitchen window, tri wing screw loose or missing", 65, TRI_WING, { ...HQS, rooms: ["kitchen"] }],
-    ["hqs_kitchen_fridge", "Refrigerator or freezer, repair or replace (from site stock)", 250, /\b(?:refrigerators?|fridges?|freezers?)\b(?:\s*freezers?\b)?/g, { needs: either(NEW, FIX, BAD) }],
+    ["hqs_kitchen_fridge", "Refrigerator or freezer, repair or replace (from site stock)", 250, /\b(?:refrigerators?|fridges?|freezers?)\b(?:\s*freezers?\b)?(?!\s*(?:(?:water|ice|air|doors?)\s*)?(?:filters?|shel(?:f|ves|ving)|bins?|drawers?|gaskets?|seals?|hoses?|lines?|cords?|plugs?|outlets?)\b)/g, { needs: either(NEW, FIX, BAD) }],
     ["hqs_kitchen_fridge_handle", "Refrigerator door handle, missing or loose", 85, /\b(?:refrigerators?|fridges?|freezers?)\s*(?:doors?\s*)?handles?\b/g],
   ]),
   ...lines(HQS_GROUPS[2], [
@@ -147,7 +151,7 @@ export const PARTNER_SHEET: PriceItem[] = [
     ["hqs_closet_door", "Closet door, replace", 190, CLOSET_DOOR, { rooms: ["bed", "bath", "kitchen", ""], unless: DOOR_FIX }],
     ["hqs_closet_rod", "Replace closet rod", 95, CLOSET_ROD, { rooms: ["bed", "bath", "kitchen", "living", ""], unless: /\bbent\b|\bmissing\b/ }],
     ["hqs_closet_shelf", "Replace closet shelf", 190, g(`\\bclosets?\\s*${FILL}shel(?:f|ves|ving)\\b|\\bshel(?:f|ves|ving)\\s*(?:in|for|of)\\s*(?:the\\s*)?closets?\\b`), { rooms: ["bed", "bath", "kitchen", "living", ""] }],
-    ["hqs_bed_door", "Bedroom door: cracked, damaged, holes, loose, missing", 350, /\bdoors?\b/g, { ...HQS, rooms: ["bed"], here: true, unless: DOOR_FIX }],
+    ["hqs_bed_door", "Bedroom door: cracked, damaged, holes, loose, missing", 350, ROOM_DOOR, { ...HQS, rooms: ["bed"], here: true, unless: DOOR_FIX }],
     ["hqs_bed_outlet", "Three pronged outlet, repair or replace", 85, /\b(?:(?:wall|electric\w*)\s*)?(?:outlets?|receptacles?)\b/g, { rooms: ["bed"], needs: either(NEW, FIX, BAD), unless: /\b(?:all|every|power|outage|wired|wiring|gf\w+)\b/, also: /\b(?:three|3)\s*prong\w*\s*(?:outlets?|receptacles?)\b/g }],
     ["hqs_bed_window_screw", "Bedroom window, tri wing screw loose or missing", 65, TRI_WING, { ...HQS, rooms: ["bed"] }],
   ]),
@@ -176,8 +180,8 @@ export const PARTNER_SHEET: PriceItem[] = [
     ["hqs_hall_breaker_door", "Circuit breaker box door, missing", 95, /\b(?:circuit\s*)?breaker\s*(?:box\s*|panel\s*)?(?:doors?|covers?)\b|\b(?:electric\w*|fuse)\s*(?:box|panel)\s*(?:doors?|covers?)\b/g],
   ]),
   ...lines(HQS_GROUPS[5], [
-    ["hqs_detector", "CO and smoke detector, did not respond when tested", 125, /\b(?:(?:combo|smoke|carbon|monoxide|co2?|sd|fire|and|or)\s*)+(?:battery\s*operated\s*)?(?:detectors?|alarms?)\b/g, { needs: either(NEW, FIX, BAD, /\b(?:not|respond\w*|chirp\w*|beep\w*|fail\w*|expired|old)\b/) }],
-    ["hqs_detector_battery", "CO and smoke detector, missing battery", 90, /\b(?:(?:combo|smoke|carbon|monoxide|co2?|sd|battery|operated)\s*)*(?:missing|dead|low|no|new|replace)\s*(?:(?:combo|smoke|carbon|monoxide|co2?|sd|and)\s*)*(?:detectors?|alarms?)?\s*batter(?:y|ies)\b(?!\s*operated)|\b(?:(?:combo|smoke|carbon|monoxide|co2?|sd|and)\s*)+(?:detectors?|alarms?)\s*(?:has\s*|is\s*|needs?\s*|with\s*|a\s*)*(?:missing|dead|low|no|new)?\s*batter(?:y|ies)\b(?!\s*operated)/g],
+    ["hqs_detector", "CO and smoke detector, did not respond when tested", 125, /\b(?!and\b|or\b)(?:(?:combo|smoke|carbon|monoxide|co2?|sd|fire|and|or)\s*)+(?:battery\s*operated\s*)?(?:detectors?|alarms?)\b/g, { needs: either(NEW, FIX, BAD, /\b(?:not|respond\w*|chirp\w*|beep\w*|fail\w*|expired|old)\b/) }],
+    ["hqs_detector_battery", "CO and smoke detector, missing battery", 90, /\b(?:(?:combo|smoke|carbon|monoxide|co2?|sd|battery|operated)\s*)*(?:missing|dead|low|no|new|replace)\s*(?:(?:combo|smoke|carbon|monoxide|co2?|sd|and)\s*)*(?:detectors?|alarms?)?\s*batter(?:y|ies)\b(?!\s*operated)|\b(?!and\b)(?:(?:combo|smoke|carbon|monoxide|co2?|sd|and)\s*)+(?:detectors?|alarms?)\s*(?:has\s*|is\s*|needs?\s*|with\s*|a\s*)*(?:missing|dead|low|no|new)?\s*batter(?:y|ies)\b(?!\s*operated)/g],
     ["hqs_switch_plate", "Switch plate, replace", 50, /\b(?:light\s*)?switch\s*(?:cover\s*)?(?:plates?|covers?)\b|\b(?:outlet|receptacle|wall)\s*(?:cover\s*)?plates?\b|\boutlet\s*covers?\b/g],
     ["hqs_light_fixture", "Light fixture, repair or replace", 175, /\b(?:(?:ceiling|wall|overhead)\s*)?light(?:ing)?\s*fixtures?\b/g],
     ["hqs_radiator_paint", "Radiator, scrape, prime and paint", 30, /\bradiators?\b/g, { paint: true, needs: /\b(?:paint\w*|scrap\w*|prim(?:e|ed|er|ing)|peel\w*|rust\w*)\b/ }],
@@ -192,18 +196,47 @@ export interface JobAbout { partner?: string | null; bill_to?: string | null; te
 // names no partner; one that names another partner is that partner's, whatever
 // its lines were priced from before). Never by address: other partners' LLCs
 // share the same office building, and "Linden Boulevard" is a street.
-const NAMED = /\b(?:boulevard|blvd)\s*together\b|\bfair\s*ste+a?d\b/i;
-export const onPartnerSheet = (j: JobAbout): boolean =>
-  NAMED.test(j.partner || "") || NAMED.test(j.bill_to || "") || /^\W*(?:test\s+)?(?:the\s+)?(?:boulevard|blvd)\b/i.test(j.partner || "")
-  || (!(j.partner || "").trim() && (j.keys || []).some((k) => /^(?:hqs|fb)_/.test(k || "")));
+// A letter off is still them ("Boulevard Togther", "Farstead"); another company
+// with the word in its name is not ("Boulevard Towers", "14 Fairstead Avenue").
+const oneOff = (a: string, b: string): boolean => {
+  const [s, l] = a.length <= b.length ? [a, b] : [b, a];
+  if (l.length - s.length > 1) return false;
+  let i = 0;
+  while (i < s.length && s[i] === l[i]) i++;
+  if (s.length < l.length) return s.slice(i) === l.slice(i + 1);
+  return s.slice(i + 1) === l.slice(i + 1) || (s[i] === l[i + 1] && s[i + 1] === l[i] && s.slice(i + 2) === l.slice(i + 2));
+};
+const wordsIn = (name: string | null | undefined): string[] => (name || "").toLowerCase().replace(/['\u2019]/g, "").split(/[^a-z0-9]+/).filter(Boolean);
+const bare = (w: string): string => w.replace(/(?:llc|inc|corp)$/, "").replace(/s$/, "");
+const A_STREET = /^(?:ave|avenue|st|street|rd|road|dr|drive|ln|lane|pl|place|ct|court|way|ter|terrace|blvd|boulevard|pkwy|parkway)$/;
+const isBlvd = (w: string): boolean => /^bl?vds?$/.test(w) || oneOff(bare(w), "boulevard");
+const namesThem = (name: string | null | undefined): boolean => {
+  const ws = wordsIn(name);
+  return ws.some((w, i) => {
+    const next = ws[i + 1] || "";
+    return (oneOff(bare(w), "fairstead") && !A_STREET.test(next)) || (oneOff(bare(w + next), "fairstead") && !A_STREET.test(ws[i + 2] || ""))
+      || (isBlvd(w) && (oneOff(next, "together") || /^tog/.test(next))) || oneOff(bare(w), "boulevardtogether") || bare(w) === "blvdtogether";
+  });
+};
+// words that name nobody: "Blvd private", "TEST Boulevard", "PACT"
+const NOBODY = /^(?:test|the|a|an|llc|inc|corp|co|pact|private|hqs|nspire|nycha|jobs?|work|orders?|po|houses?|developments?|partners?|unknown|none|n|na|tbd)$/;
+const ANOTHER = /\bprc\b|\bproperty\s+resources?\b|\b75\s+lewis\b/i;        // the partner that has its own list
+export const onPartnerSheet = (j: JobAbout): boolean => {
+  const ws = wordsIn(j.partner);
+  if (namesThem(j.partner) || (ws.some(isBlvd) && ws.every((w) => isBlvd(w) || NOBODY.test(w)))) return true;
+  // (a building's own company, billed care of Fairstead, is Fairstead's)
+  if (ANOTHER.test(j.partner || "")) return false;
+  return namesThem(j.bill_to) || (ws.every((w) => NOBODY.test(w)) && (j.keys || []).some((k) => /^(?:hqs|fb)_/.test(k || "")));
+};
 
 export const HQS_SAID = /\bh\.?\s?q\.?\s?s\b|\bhsq\b|\bhousing\s*quality\b|\bnspire\b/i;
 const BUILDING_SAID = /\b(?:bldg|building|stair\w*|landings?|lobby|vestibule|basement|roof|floors?\s*#?\s*\d{1,2}|\d{1,2}(?:st|nd|rd|th)\s*floor)\b/i;
 const APARTMENT = /(?:^|\D)\d{1,2}\s*-?\s*[a-z](?![a-z])/i;           // "13E", "4c", "0872-03B", never the property code "13-02"
+const IN_ONE = /\b(?:apt|apartment)\b|\b(?:in|at|for|unit)\s+#?\d{1,2}-?[a-z]\b/i;     // "in apartment 3B", "in 3B"
 const HQS_ONLY = new Set(PARTNER_SHEET.filter((p) => p.when === "hqs").map((p) => p.key));
 export const kindOfJob = (j: JobAbout): NonNullable<PriceItem["when"]> => {
   const text = j.text || "";
-  if (BUILDING_SAID.test(text) && !APARTMENT.test(j.unit || "") && !/\b(?:apt|apartment)\b/i.test(text)) return "building";
+  if (BUILDING_SAID.test(text) && !APARTMENT.test(j.unit || "") && !IN_ONE.test(text)) return "building";
   return HQS_SAID.test(text) || (j.keys || []).some((k) => HQS_ONLY.has(k || "")) ? "hqs" : "private";
 };
 
@@ -218,14 +251,6 @@ export const isInsideDoor = (key: string | undefined): boolean => /^(?:hqs_(?:ba
 // ---- reading the words ----
 // "bedrrom", "celing": one letter off is still the room
 const SPELL = ["bedroom", "bathroom", "kitchen", "livingroom", "hallway", "ceiling"];
-const oneOff = (a: string, b: string): boolean => {
-  const [s, l] = a.length <= b.length ? [a, b] : [b, a];
-  if (l.length - s.length > 1) return false;
-  let i = 0;
-  while (i < s.length && s[i] === l[i]) i++;
-  if (s.length < l.length) return s.slice(i) === l.slice(i + 1);
-  return s.slice(i + 1) === l.slice(i + 1) || (s[i] === l[i + 1] && s[i + 1] === l[i] && s.slice(i + 2) === l.slice(i + 2));
-};
 const spelled = (word: string): string => {
   const s = word.endsWith("s") ? "s" : "", bare = s ? word.slice(0, -1) : word;
   const right = word === "halfway" ? undefined : SPELL.find((x) => oneOff(bare, x));
@@ -235,33 +260,83 @@ const spelled = (word: string): string => {
 // "repair" is only what's being asked for when the PO says nothing else.
 const HEADINGS = /\b(?:pre\s*)?(?:hqs|hsq|nspire)\s*(?:inspection\s*)?(?:failures?|failed|repairs?|items?|work)\b|\bcourt\s*ordered\s*(?:repairs?|work)\b/g;
 const SAYS_MORE = /\b(?:replac|repair|install|provid|suppl|new\b|fix|adjust|tighten|remov|chang|unclog|clog|caulk|paint|plaster|scrap|prim|skim|patch|glaz|clean|insulat|broken|bust|damag|missing|loose|crack|leak|drip|peel|chip|bubbl|bulg|buckl|torn|ripp|curl|bent|rott|mold|mildew|holes?\b|not\b|need|wrong|expos)/;
-const tidy = (text: string): string => (text || "").toLowerCase()
-  .replace(/[\u2018\u2019\u02bc]/g, "'").replace(/\bh\.\s?q\.\s?s\b\.?/g, "hqs").replace(/\b(\d)\.5\s*(?=ba(?:ths?)?\b)/g, "$1 ")
-  .replace(/\bsq\.\s*(?=f)/g, "sq ").replace(/\b(sq\s*ft|apt|no|bldg)\./g, "$1 ")
+// "1) replace faucet 2) bedroom door missing": the numbers of a list, not how many
+const LISTED = /(^|[\s;,.])\(?\d{1,2}\s?[).-]\s+(?=[a-z])/g;
+const unnumbered = (t: string): string => (/(?:^|[\s;,.])1\s?[).-]\s/.test(t) && /[\s;,.]2\s?[).-]\s/.test(t)
+  ? t.replace(LISTED, (m, lead: string, at: number) => (/(?:rooms?|br|bdrm|apt|unit|no|#|floor|fl|bldg|level|baths?|kitchens?|halls?|hallways?)\.?\s*$/.test(t.slice(0, at + lead.length)) || /^\s*\(/.test(m) ? m : `${lead}; `)) : t);
+// "- Replace kitchen faucet - paint bedroom and hallway": a dash before the next
+// thing to do starts it, in a list that starts that way. "Ceiling - peeling" and
+// "first bedroom - replace door" are one thing each.
+const A_TRADE_FIRST = /^(?:re\s?)?(?:scrape|plaster|paint|prime|prep|skim|patch|spackle)\b/, TO_DO_FIRST = /^(?:please\s+)?(?:replace|repair|install|remove|provide|supply|furnish|fix|adjust|tighten|unclog|caulk|clean|treat|change|reglaze|refinish|(?:re\s?)?(?:scrape|plaster|paint|prime|prep|skim|patch|spackle))\b/;
+const bulleted = (t: string): string => {
+  const [first, ...more] = t.replace(/(?:^|\s)\*+(?=\s)|[\u2022\u00b7\u25aa\u25cf\u25e6]/g, "; ").split(/(?:^|\s)[-\u2010-\u2015\u2212]+\s+/);
+  let prev = first.replace(/\b(?:pre\W*)?(?:hqs|hsq|nspire)\b(?:\s+(?:inspection|failures?|failed|repairs?|items?|work))*\W*/g, "").trim();
+  const list = !prev || TO_DO_FIRST.test(prev);
+  return more.reduce((so, next) => {
+    // (what stands right before the dash has to be a thing to do itself, never "Bedroom" or "hallway wall")
+    const before = prev.split(/[.;:/\n]+/).filter((x) => x.trim()).pop()?.trim() || "";
+    const starts = list && TO_DO_FIRST.test(next) && (!before || TO_DO_FIRST.test(before)) && (!A_TRADE_FIRST.test(next) || A_ROOM.test(next.split(/[.;:/\n]/)[0]));
+    prev = next;
+    return `${so}${starts ? "; " : " - "}${next}`;
+  }, first);
+};
+// "36 x 80 door", "failed 12/18", "5/8 sheetrock"
+const SIZES = /\b\d{1,3}\s*(?:"|''|inch(?:es)?|in\.?|ft\.?|')?\s*x\s*\d{1,3}\b\s*(?:"|''|inch(?:es)?|in\b\.?|ft\b\.?|')?(?:\s*x\s*\d{1,3}\b\s*(?:"|''|inch(?:es)?|')?)?/g;
+const DATES = /(^|[^\w/])(?:0?[1-9]|1[0-2])\/(?:0?[1-9]|[12]\d|3[01])(?:\/(?:20)?\d\d)?(?![\w/])/g;
+// One job reads the same words many times over (every row against the whole
+// PO), so what they came to is kept for the next time.
+const remember = <V>(make: (text: string) => V): ((text: string) => V) => {
+  const had = new Map<string, V>();
+  return (text) => { let v = had.get(text); if (v === undefined) { if (had.size > 400) had.clear(); v = make(text); had.set(text, v); } return v; };
+};
+// "2 door refrigerator", "double door closet": what kind it is, never two doors
+export const TWO_DOOR = /\b(?:[2-4]|two|three|double|single|french)[\s-]*doors?\s+(?=(?:closets?|cabinets?|refrigerators?|fridges?|freezers?|wardrobes?)\b)/gi;
+const POINT = "\u2024";                 // "22.5 sq ft": the point in a number, kept apart from the one that ends a sentence
+const pointed = (t: string): string => t.replace(/\u2024/g, ".");
+// "bedroom (2) door" is the door of bedroom 2; "bedroom (2) doors" is two
+const ROOM_NO = /\b((?:bed|bath)\s*rooms?|bdrms?|br)\s*\(\s*#?\s*([1-4])\s*\)(?=\s*(?:closet\s+|light\s+|smoke\s+|sink\s+)?(?:door|closet|light|fixture|window|outlet|ceiling|wall|floor|sink|faucet|vanity|detector)\b)/g;
+const tidy = remember((text: string): string => bulleted(unnumbered((text || "").toLowerCase().replace(ROOM_NO, "$1 #$2")))
+  .replace(SIZES, " ").replace(DATES, (m, lead: string, at: number, all: string) => (/(?:rooms?|br|bdrm|#)\s*$/.test(all.slice(0, at + lead.length)) ? m : `${lead} `))
+  .replace(/[\u2018\u2019\u02bc]/g, "'").replace(/\bh\.\s?q\.\s?s\b\.?/g, "hqs").replace(/\b(\d)\.5\s*(?=ba(?:ths?)?(?:\s*rooms?)?\b)/g, "$1 ").replace(/(\d)\.(?=\d)/g, `$1${POINT}`)
+  .replace(/\bsq\.\s*(?=f)/g, "sq ").replace(/\b(sq\s*ft|apt|no|bldg)\./g, (m, x: string, at: number, all: string) => {
+    // ("tiles 30 sq ft. Paint bathroom": this point does end the sentence, the next one is a job of its own)
+    const next = all.slice(at + m.length).split(/[.;\n]/)[0].trim();
+    return x.startsWith("sq") && TO_DO_FIRST.test(next) && (A_ROOM.test(next) || ANY_THING.test(next)) && ANY_WORD.test(all.slice(0, at).split(/[.;\n]/).pop() || "") ? m : `${x} `;
+  })
   // the inspection software's headings name a chapter, not the work
   .replace(/\bsecurity\s*\/\s*doors\b|\b(?:wall|ceiling|floor|window)\s+condition\b/g, " ")
   .replace(/\bhalls?\s*\/\s*stair\s?(?:cases?|ways?|wells?|s)\b/g, " hall ")
   .replace(/\bliving\s*(?:rooms?\s*)?(?:\/|and|&)?\s*dining\s*(?:rooms?|areas?)?\b/g, "livingroom")
   .replace(/\b(living|dining|family|bath|bed|wash|rest)\s+(rooms?)\b/g, "$1$2").replace(/\bhall\s+(ways?)\b/g, "hall$1")
+  .replace(/\bfloors?\s*(?:#|no\.?|number)?\s*(\d{1,2})\b(?!\s*(?:x\b|tiles?|sq|sf|ft))/g, "level $1")
   .replace(/\b(\d{1,2}(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|top|ground)\s+floor\b(?!\s*(?:tile|cover|board))/g, "$1 level")
   .replace(/\bl\s?\/\s?r\b|\blr\b/g, "livingroom").replace(/\b(br|bdrm|bedroom)(\d)\b/g, "$1 $2")
   .replace(/\bkit\b(?=\s*[:.]|\s+(?:walls?|ceilings?|cabinets?|sinks?|faucets?|floors?|outlets?|gf))/g, "kitchen")
+  .replace(TWO_DOOR, " ").replace(/\bnext\s+door\b(?:\s+to\b)?/g, "next to")
   .replace(/\bbath\s+tub/g, "bathtub").replace(/\(s\)/g, "s")
   .replace(/\s*\n\s*/g, "; ")
   .replace(/[-_/\u2010-\u2015\u2212]+/g, " ").replace(/&/g, " and ")
   .replace(/\b[a-z]{6,11}\b/g, spelled)
   .replace(/\s+/g, " ").trim()
   .replace(HEADINGS, (m, at: number, all: string) => (SAYS_MORE.test(all.slice(at + m.length).split(/[.;]/)[0]) ? " " : m))
-  .replace(DOORS_OF, (m, list: string) => (/closet|cabinet/.test(list) ? `${list.split(/\s*,\s*and\s+|\s*,\s*|\s+and\s+/).map((x) => `${x} door`).join(", ")}` : m))
+  .replace(DOORS_OF, (m, list: string) => (/closet|cabinet/.test(list) ? list.split(/\s*,\s*and\s+|\s*,\s*|\s+and\s+/).map((x, i, all) => `${i ? (i < all.length - 1 ? ", " : " and ") : ""}${x} door`).join("") : m))
   // "…replace soap dish Hallway: front entrance door…": a room with a colon starts the next item
   .replace(ROOM_COLON, (m, ...x) => {
     const at = x[x.length - 2] as number, so = (x[x.length - 1] as string).slice(0, at), item = so.slice(Math.max(so.lastIndexOf("."), so.lastIndexOf(";")) + 1);
-    return ANY_THING.test(item) || (new RegExp(TRADE).test(item) && new RegExp(`\\b${ROOM_SRC}\\b`).test(item)) ? `; ${m}` : m;
-  });
+    return ANY_THING.test(item) || (A_TRADE.test(item) && A_ROOM.test(item)) ? `; ${m}` : m;
+  }));
+
+// Words typed in Settings ("living room floor sanding", "keys/fobs") written the
+// way a PO's come out of the tidying above, so the two still meet. Wording that
+// loses something on the way (the size in "36x80 door") is left as it was typed.
+export const asRead = (words: string): string => {
+  const letters = (x: string): number => x.replace(/[^a-z0-9]/gi, "").length;
+  return (words || "").split(/[,\n]/).map((w) => ({ w, t: tidy(w) })).filter(({ w, t }) => letters(t) >= letters(w)).map(({ t }) => pointed(t)).join(", ");
+};
 
 // a room the way POs write one; the group that matched says which
 const KINDS: Room[] = ["bath", "kitchen", "bed", "living", "hall"];
-const ROOM_SRC = "(?:(bath\\s*rooms?|baths?|wash\\s*rooms?|rest\\s*rooms?)|(kitchens?(?:\\s*areas?)?|kitchenettes?)|(bed\\s*r(?:oo)?ms?|bdrms?|br)|((?:living|dining|family)\\s*(?:r(?:oo)?ms?|areas?)|livingrooms?|diningrooms?)|(hall\\s*ways?|halls?|corridors?|foyers?|entry\\s*ways?))";
+const ROOM_SRC = "(?:(bath\\s*rooms?|baths?|wash\\s*rooms?|rest\\s*rooms?)|(kitchens?(?:\\s*areas?)?|kitchenettes?)|(bed\\s*r(?:oo)?ms?|bdrms?|br)|((?:living|dining|family)\\s*(?:r(?:oo)?ms?|areas?))|(hall\\s*ways?|halls?|corridors?|foyers?|entry\\s*ways?))";
 const ROOM = g(`\\b${ROOM_SRC}\\b`);
 // the other things in a room: enough to know a sentence has moved on to one
 const THING = "\\b(?:doors?|closets?|cabinets?|windows?|floors?|flooring|tiles?|sinks?|faucets?|tubs?|bathtubs?|showers?|showerheads?|toilets?|outlets?|receptacles?|switch(?:es)?|lights?|fixtures?|fans?|vents?|radiators?|pipes?|refrigerators?|fridges?|stoves?|ovens?|hoods?|drawers?|shel(?:f|ves)|rods?|locks?|knobs?|doorknobs?|handles?|hinges?|detectors?|alarms?|wires?|wiring|screens?|guards?|mirrors?|counters?|countertops?|baseboards?|moldings?|intercoms?|window\\s*sills?|sills?|ledges?|frames?|trims?|railings?|vanit(?:y|ies)|soap\\s*dish(?:es)?|(?:grab|towel)\\s*(?:bars?|racks?)|(?:paper|tissue|cup|tooth\\s*brush)\\s*holders?|stoppers?|(?:security|safety|door)\\s*chains?|bolts?|closers?|sockets?)\\b";
@@ -269,6 +344,7 @@ const SURFACE = "\\b(?:walls?|ceilings?)\\b";
 const ORDINAL = "1st|2nd|3rd|4th|first|second|third|fourth|master|back|rear|front|left|right|middle|small|big|large";
 const STOP = new RegExp(`[.;]|${THING}|${SURFACE}`);
 const TRADE = "\\b(?:re\\s*)?(?:paint\\w*|plaster\\w*|scrap(?:e|ed|es|ing)\\b|prim(?:e|ed|er|ing)\\b|skim\\w*|spackl\\w*|patch\\w*)(?:\\s*coat(?:s|ing)?\\b)?";
+const A_TRADE = new RegExp(TRADE), A_SURFACE = new RegExp(SURFACE), A_ROOM = new RegExp(`\\b${ROOM_SRC}\\b`);
 const COATS = /\b(?:tap(?:e|ing)|(?:scratch|finish|seal\w*|skim|top|base|two|one|2|1)\s*coats?)\b/g;
 const TRADES = g(`${TRADE}(?:(?:[\\s,]|and\\b|or\\b)+(?!scrap)${TRADE})*`);          // "scrape, plaster and paint" is one job, and a second "scrape" the start of the next
 const WORN = /\b(?:bubbl\w*|chip\w*|crack\w*|damag\w*|peel\w*|holes?|buckl\w*|bulg\w*|mold[ys]?|mildew\w*|leak\w*|drip\w*|water|stain\w*|flak\w*|loose|repair\w*|patch\w*)\b/;
@@ -277,40 +353,48 @@ const ROOM_COLON = g(`\\b(?:(?:${ORDINAL})\\s+)?${ROOM_SRC}(?:\\s*#?\\s*\\d)?\\s
 const DOORS_OF = (() => { const X = "(?:(?:bed|bath|living)rooms?|kitchens?|hallways?|(?:kitchen\\s+)?cabinets?|closets?)"; return g(`\\b(${X}(?:\\s*,\\s*${X})*\\s*,?\\s+and\\s+${X})\\s+doors\\b`); })();
 const ROCK = /\bsheet\s*rock|\bdry\s*wall|\bgypsum|\bpop\s*corn|\bstipple/;    // by the square foot, whoever the partner is
 // "near the closet", "behind the refrigerator": where something is, not what is wrong
-const NEAR = new RegExp(`\\b(?:near|next\\s*to|beside|behind|by|above|over|below|beneath|under|underneath|around|against|between|opposite|facing|outside|adjoining|adjacent\\s*to|close\\s*to|connected\\s*to|attached\\s*to|leading\\s*to|across\\s*from)\\s+(?:(?:the|a|an|his|her|their|that|entrance|main|closet|cabinet|${ORDINAL})\\s+|${ROOM_SRC}\\s+)*$`);
+const NEAR = new RegExp(`\\b(?:near|next\\s*to|beside|behind|by|above|over|below|beneath|under|underneath|around|against|between|opposite|facing|outside|adjoining|adjacent\\s*to|close\\s*to|connected\\s*to|attached\\s*to|leading\\s*to|across\\s*from)\\s+(?:(?:the|a|an|his|her|their|that|new|old|existing|entrance|main|closet|cabinet|${ORDINAL})\\s+|${ROOM_SRC}\\s+)*$`);
 // "bathroom wall" and nothing more: on an HQS job, naming it is saying it failed
 const BARE = new RegExp(`^(?:[^a-z]|\\b(?:pre|hqs|hsq|nspire|inspection|failures?|failed|items?|and|or|the|in|of|both|all|one|two|three|four|${ORDINAL})\\b|\\b${ROOM_SRC}\\b|${SURFACE})+$`);
 const LEFT_OUT = /\b(?:except(?:ing)?|excluding|other\s+than|but\s+not|not\s+(?:the|in))\b[^.;]*$/;
 // "the lock on the bedroom door": the door is only where the lock goes
-const HARDWARE_ON = new RegExp(`\\b(?:knobs?|doorknobs?|locks?|handles?|hinges?|levers?|hardware|strikes?|plates?|screws?|peep\\s*holes?|hooks?)\\s+(?:on|for|of|from|to|in)\\s+(?:(?:the|a|his|her|${ORDINAL})\\s+|${ROOM_SRC}\\s+)*$`);
+const HARDWARE_ON = new RegExp(`\\b(?:knobs?|doorknobs?|locks?|handles?|hinges?|levers?|hardware|strikes?|plates?|screws?|peep\\s*holes?|hooks?|mirrors?|racks?|towel\\s*bars?|numbers?|signs?|stickers?)\\s+(?:(?:is|are|was|missing|broken|loose|damaged?|needed|not\\s+working)\\s+)*(?:on|for|of|from|to|in)\\s+(?:(?:the|a|his|her|${ORDINAL})\\s+|${ROOM_SRC}\\s+)*$`);
+// …and on each of a list of them: "locks on bedroom and bathroom doors"
+const HARDWARE_ON_ALL = new RegExp(`\\b(?:knobs?|doorknobs?|locks?|handles?|hinges?|levers?|hardware|strikes?|plates?|screws?|peep\\s*holes?|hooks?)\\s+(?:on|for|of|from|to|in)\\s+(?:(?:the|a|his|her|all|both|and|or|${ORDINAL})\\s+|${ROOM_SRC}\\s*,?\\s*|(?:closets?|cabinets?)\\s*,?\\s*|doors?\\s*(?:,|and\\b|or\\b)\\s*)*$`);
 // "bedroom door missing knob", "bathroom door needs a new lock", "front door
 // light fixture": one thing on the door is what's wrong with it, not the door
 const DOOR_PART = "(?:peep\\s*holes?|viewers?|weather\\s*strip\\w*|sweeps?|saddles?|thresholds?|knobs?|doorknobs?|locks?|locksets?|latch\\w*|handles?|hinges?|levers?|hardware|strikes?|strikers?|closers?|chains?|bolts?|buzzers?|bells?|chimes?|intercoms?|kick\\s*plates?|plates?|stops?|stoppers?|jambs?|frames?|trims?|casings?|moldings?|mail\\s*slots?|guides?|tracks?|rollers?|hooks?|mirrors?|screws?|springs?|gaskets?|seals?|lights?|lighting|lamps?|fixtures?|glass|windows?|cameras?|mats?)\\b";
 const BETWEEN = "(?:(?:is|has|have|needs?|a|an|the|its|missing|broken|loose|damaged?|defective|no|new|replac\\w*|repair\\w*|install\\w*|fix\\w*)\\s+)*(?:(?!off\\b|and\\b|with\\b|plus\\b|including\\b|near\\b|by\\b|to\\b|for\\b|at\\b|on\\b|in\\b|or\\b)\\w+\\s+)?";
-const ONLY_A_PART = new RegExp(`^\\s*(?:with\\s+)?${BETWEEN}${DOOR_PART}`);
+const ONLY_A_PART = new RegExp(`^\\s*(?:with\\s+)?${BETWEEN}${DOOR_PART}`), ITS_PART = new RegExp(`^\\s*${DOOR_PART}`);     // "replace the closet door knob" is a knob
 // …and the other way round, the door itself is asked for: "replace the front
 // door", "door needs to be replaced", never "replace the front door peephole"
 export const HAS_A_PART = new RegExp(`\\b${DOOR_PART}`, "i");
 export const NEW_DOOR = new RegExp(`\\b(?:replac\\w*|new|install\\w*|provid\\w*|suppl\\w*)\\s+(?:(?:the|a|an|and|or|install\\w*|replac\\w*|new|old|existing|broken|damaged|metal|steel|fire|exit|front|entrance|entry|apartment|apt|main|unit|basement|lobby)\\s+)*doors?\\b(?!\\s+${BETWEEN}${DOOR_PART})|\\bdoors?\\s+(?:replacement\\b|(?:(?:needs?|has|have|must|should|is|are|to|be|being|get|a)\\s+)+(?:replac\\w*|new)\\b(?!\\s+${BETWEEN}${DOOR_PART}))`, "i");
 const ASKED_NEW = new RegExp(`\\b(?:replac\\w*|install\\w*|new|provid\\w*|suppl\\w*)\\s+(?:(?:the|a|an|and|new|old|broken|damaged|missing|existing|both|two|\\d|${ORDINAL})\\s+|${ROOM_SRC}\\s+)*$`);
 // "exposed wires in the light fixture": the fixture is where the wires are
+const THROUGH = new RegExp(`\\b(?:through|into|onto)\\s+(?:(?:the|a|an|his|her|their)\\s+|${ROOM_SRC}\\s+)*$`);     // "leaking through the light fixture"
+const DONE_BY = new RegExp(`(?:\\b(?:made|caused)\\s+)?\\b(?:from|by)\\s+(?:(?:the|a|an|his|her|their)\\s+|${ROOM_SRC}\\s+)*$`);       // "hole in wall from bathroom door"
 const WIRES_IN = /\b(?:wires?|wiring)\s+(?:(?:is|are|exposed|hanging|coming|showing)\s+)*(?:in|inside|on|at|of|from|behind|by|out\s+of)\s+(?:\w+\s+){0,3}$/;
 
 const NUMBER: Record<string, number> = { one: 1, two: 2, both: 2, three: 3, four: 4, five: 5, six: 6 };
 const num = (v: string | undefined): number => (v ? NUMBER[v] || parseInt(v, 10) || 0 : 0);
 const ORDER: Record<string, string> = { "1st": "1", first: "1", "2nd": "2", second: "2", "3rd": "3", third: "3", "4th": "4", fourth: "4" };
-const getOr = <K, V>(m: Map<K, V>, k: K, make: () => V): V => { let v = m.get(k); if (v === undefined) { v = make(); m.set(k, v); } return v; };
+const getOr = <K, V>(m: { get(k: K): V | undefined; set(k: K, v: V): unknown }, k: K, make: () => V): V => { let v = m.get(k); if (v === undefined) { v = make(); m.set(k, v); } return v; };
 const sentenceOf = (t: string, p: number): { from: number; words: string } => {
   const from = Math.max(t.lastIndexOf(".", p - 1), t.lastIndexOf(";", p - 1)) + 1, to = t.slice(p).search(/[.;]/);
   return { from, words: t.slice(from, to < 0 ? t.length : p + to) };
 };
 
 // "kitchen and bathroom", "bedroom 1, bedroom 2 and the hallway": what stands between two rooms named together
-const JOINED = new RegExp(`^\\s*(?:,|and\\b|or\\b|plus\\b)?\\s*(?:and\\s+)?(?:(?:the|of|\\d|one|two|three|both|${ORDINAL})\\s+)*$`);
+const JOINED = new RegExp(`^\\s*(?:,|and\\b|or\\b|plus\\b)?\\s*(?:and\\s+)?(?:(?:the|of|in|\\d|one|two|three|both|${ORDINAL})\\s+)*$`);
 
 // every room the PO names as a place to work, in reading order
 interface Spot { id: string; room: Room; n: number; at: number; end: number; no?: number }   // no: where the room's own number ends
+const A_THING_IN_IT = new RegExp(`^\\s*(?!doors?\\b)${THING}`), THINGS_IN_IT = new RegExp(`^\\s*(?:\\w+\\s+)?(?:${THING}|walls\\b)`), ITS_NAME = new RegExp(`\\b(${ORDINAL})\\s+$`);
+const SOME_OF_THEM = new RegExp(`\\b(?:${ORDINAL})(?:\\s*,\\s*(?:${ORDINAL}))*\\s*,?\\s+and\\s+(?:the\\s+)?(?:${ORDINAL})\\s+$`);      // "first and second bedroom"
+const ITS_NUMBER = new RegExp(`^\\s*([1-4])\\s+(?:(?!${ROOM_SRC}\\b|and\\b|or\\b)[a-z]+\\s+){0,2}?(${THING}(?:\\s+${THING})*)`);
 const past = (s: Spot): number => s.no ?? s.end;
+const oneThing = (after: string): RegExpMatchArray | null => { const m = after.match(ITS_NUMBER); return m && !/s$/.test(m[2]) ? after.match(/^\s*([1-4])/) : null; };
 function spotsIn(t: string): Spot[] {
   const out: Spot[] = [];
   for (const m of t.matchAll(ROOM)) {
@@ -321,21 +405,22 @@ function spotsIn(t: string): Spot[] {
     if (/\b\d\s*$/.test(before) && /^\s*,?\s*(?:\d(?:\.5)?\s*bath(?:\s*rooms?)?|(?:apt|apartments?|units?)\b)/.test(after)) continue;
     if (room === "bath" && /\b\d\s*(?:bed\w*|br|bdrm)(?:\s*rooms?)?\s*,?\s*\d(?:\.5)?\s*$/.test(before)) continue;
     // "the wall near the bathroom" is not in it; "under the kitchen sink" is
-    if (LEFT_OUT.test(before) || (NEAR.test(before) && !new RegExp(`^\\s*(?!doors?\\b)${THING}`).test(after))) continue;
+    if (LEFT_OUT.test(before) || (NEAR.test(before) && !A_THING_IN_IT.test(after))) continue;
     // ("bedroom 2 ceiling" is the second bedroom's, "bedroom 2 walls" is two walls)
     // ("bedroom 1 and bedroom 2 walls": after a bedroom 1, the 2 is the next one's number)
     const last = out[out.length - 1], next = !!last?.no && last.room === room && JOINED.test(t.slice(last.no, at));
-    const own = after.match(next ? /^\s*#?\s*([1-4])\b/ : /^\s*#\s*([1-4])\b/) || after.match(/^\s*([1-4])(?=\s*(?:[.,;:)]|$|(?:and|needs?|replac\w*|repair\w*|install\w*|fix\w*|scrap\w*|plaster\w*|prim\w*|paint\w*|wall|ceiling)\b))/);
+    // (…and once the PO says "bedroom 1 walls", its numbers are the bedrooms')
+    const own = after.match(next || (/^\s*[1-4]\s+(?:walls|ceilings)\b/.test(after) && new RegExp(`\\b${room === "bed" ? "(?:bed\\s*rooms?|bdrms?|br)" : "bath\\s*rooms?"}\\s*1\\s+(?:walls|ceilings)\\b`).test(t)) ? /^\s*#?\s*([1-4])\b/ : /^\s*#\s*([1-4])\b/) || after.match(/^\s*([1-4])(?=\s*(?:[.,;:)]|$|(?:and|needs?|replac\w*|repair\w*|install\w*|fix\w*|scrap\w*|plaster\w*|prim\w*|paint\w*|wall|ceiling)\b))/) || oneThing(after);
     // "bedrooms 1 and 2", "bedroom #1, #2 and #3", "first and second bedroom": each one is a room of its own
     // ("bedroom 1 and 2 walls" stays that one bedroom and its two walls)
     const row = after.match(/^\s*#?\s*[1-4](?:\s*,\s*#?\s*[1-4])*\s*,?\s+and\s+#?\s*[1-4]\b/) || after.match(/^\s*#\s*[1-4](?:\s*,?\s*#\s*[1-4])+\b/);
-    const each = row && (/s$/.test(m[0]) || !new RegExp(`^\\s*(?:\\w+\\s+)?(?:${THING}|walls\\b)`).test(after.slice(row[0].length))) ? row[0].match(/\d/g) || []
-      : (before.match(new RegExp(`\\b(?:${ORDINAL})(?:\\s*,\\s*(?:${ORDINAL}))*\\s*,?\\s+and\\s+(?:the\\s+)?(?:${ORDINAL})\\s+$`))?.[0].match(new RegExp(ORDINAL, "g")) || []);
+    const each = row && (/s$/.test(m[0]) || !THINGS_IN_IT.test(after.slice(row[0].length))) ? row[0].match(/\d/g) || []
+      : (before.slice(-60).match(SOME_OF_THEM)?.[0].match(g(ORDINAL)) || []);
     if (each.length > 1) {
       for (const x of new Set(each.map((v) => ORDER[v] || v))) out.push({ id: `${room}|${x}`, room, n: 1, at, end, ...(row ? { no: end + row[0].length } : {}) });
       continue;
     }
-    const name = before.match(new RegExp(`\\b(${ORDINAL})\\s+$`))?.[1] || after.match(/^\s*(1st|2nd|3rd|4th)\s+rooms?\b/)?.[1] || own?.[1] || "";
+    const name = before.slice(-12).match(ITS_NAME)?.[1] || after.match(/^\s*(1st|2nd|3rd|4th)\s+rooms?\b/)?.[1] || own?.[1] || "";
     const n = /s$/.test(m[0]) ? num(before.match(/(?:^|[^\w#])(\d|two|three|four|both)\s+$/)?.[1]) || 1 : 1;
     out.push({ id: `${room}|${ORDER[name] || name}`, room, n, at, end, ...(own ? { no: end + own[0].length } : {}) });
   }
@@ -348,31 +433,43 @@ function spotsIn(t: string): Spot[] {
 const RIGHT_AT = new RegExp(`^(?:[\\s\\d:()]|\\b(?:the|an?|one|two|three|four|both|all|each|entire|whole|full|rooms?|areas?|side|main|new|old|broken|damaged?|missing|loose|cracked|rotted|clogged|replace|repair|install|fix|adjust|remove|${ORDINAL})\\b)*$`);
 const IN_THE = new RegExp(`\\b(?:in|inside|of|at|for|from|on|throughout|to)\\s+(?:(?:the|all|both|each|every|one|two|his|her|their|this|a|\\d|${ORDINAL})\\s+)*$`);
 const ITS_OWN = new RegExp(`^\\s*(?:'s\\s*)?(?:\\d\\s+)?(?:${THING}|${SURFACE})`);
-interface Where { spots: Spot[]; same: boolean; tight: boolean }   // same sentence · part of the same phrase
+const NEXT_JOB = new RegExp(`^\\s*(?:'s\\s*)?(?:\\d\\s+)?(?:(?:exhaust|smoke|carbon|monoxide|co2?|light|medicine|closet|entrance|gf(?:c?i|ic)|tri|clothes?)\\s+){0,3}?(?:${ANY_THING.source}|${TRADE})`);
+interface Where { spots: Spot[]; same: boolean; tight: boolean; loose?: boolean }   // same sentence · part of the same phrase · a room only named further on
 // ("paint the ceiling in the bathroom and bedroom walls": that bathroom goes with its ceiling, not with the walls)
-const TAKEN = new RegExp(`(?:${THING}|${SURFACE})\\s+(?:in|of|on)\\s+(?:(?:the|his|her|their|${ORDINAL})\\s+)*$`);
-const PAINTED = new RegExp(`${TRADE}\\s+(?:(?:the|entire|whole|all|his|her|their|${ORDINAL})\\s+)*$`);     // "paint bathroom, kitchen outlet not working"
-const groupBack = (t: string, spots: Spot[], i: number, thing = false): Spot[] => {
+// ("smoke detector missing in hallway, kitchen ceiling peeling": and that hallway with its detector)
+const TAKEN = new RegExp(`(?:${THING}|${SURFACE}|\\bgf(?:c?i|ic)s?\\b)\\s+(?:(?:is|are|was|needs?|missing|broken|busted|damaged?|loose|cracked|leaking|dripping|clogged|defective|inoperable|expired|not\\s+\\w+|to\\s+be\\s+\\w+)\\s+)*(?:in|of|on)\\s+(?:(?:the|his|her|their|${ORDINAL})\\s+)*$`);
+const PAINTED = new RegExp(`${TRADE}\\s+(?:(?:the|entire|whole|all|his|her|their|${ORDINAL})\\s+|${ROOM_SRC}\\s*(?:,|and\\b)\\s*(?:and\\s+)?)*$`);     // "paint bathroom, kitchen outlet not working"
+const PAINTED_IN = new RegExp(`${TRADE}\\s+(?:in|on|inside|throughout)\\s+(?:(?:the|entire|whole|all|his|her|their|${ORDINAL})\\s+|${ROOM_SRC}\\s*(?:,|and\\b)\\s*(?:and\\s+)?)*$`);      // "peeling paint in living room, bathroom window cracked"
+// (what: a thing, a wall or ceiling, or one with words of its own: "scrape plaster paint bathroom, kitchen ceiling peeling")
+const groupBack = (t: string, spots: Spot[], i: number, what?: "thing" | "surface" | "worn"): Spot[] => {
   let k = i;
-  while (k > 0 && JOINED.test(t.slice(past(spots[k - 1]), spots[k].at))) { const lead = t.slice(Math.max(0, spots[k - 1].at - 60), spots[k - 1].at); if (TAKEN.test(lead) || (thing && PAINTED.test(lead))) break; k--; }
+  while (k > 0) {
+    const gap = t.slice(past(spots[k - 1]), spots[k].at), lead = t.slice(Math.max(0, spots[k - 1].at - 60), spots[k - 1].at);
+    if (!JOINED.test(gap) || TAKEN.test(lead)) break;
+    if (what === "thing" && (PAINTED.test(lead) || PAINTED_IN.test(lead))) break;
+    if (what && /^\s*,\s*$/.test(gap) && (PAINTED_IN.test(lead) || (what === "worn" && PAINTED.test(lead)))) break;
+    k--;
+  }
   return spots.slice(k, i + 1);
 };
-const groupAhead = (t: string, spots: Spot[], i: number): Spot[] => { let k = i; while (k + 1 < spots.length && JOINED.test(t.slice(past(spots[k]), spots[k + 1].at))) k++; return spots.slice(i, k + 1); };
-function placeOf(t: string, spots: Spot[], a: number, b: number, thing = false): Where {
+const groupAhead = (t: string, spots: Spot[], i: number, painting?: "painting"): Spot[] => { let k = i; while (k + 1 < spots.length && [JOINED, ...(painting ? [OVER_THINGS] : [])].some((x) => x.test(t.slice(past(spots[k]), spots[k + 1].at)))) k++; return spots.slice(i, k + 1); };
+// "paint the living room, kitchen, closets and bedroom": the closets are one more thing on the list, and the list goes on
+const OVER_THINGS = new RegExp(`^\\s*(?:,|and\\b|plus\\b)\\s*(?:(?:and|the|all|of)\\s+)*(?:(?:${THING}|${SURFACE})\\s*(?:,|and\\b|plus\\b)\\s*(?:(?:and|the|all|of|\\d|${ORDINAL})\\s+)*)+$`);
+function placeOf(t: string, spots: Spot[], a: number, b: number, what?: "thing" | "surface" | "worn"): Where {
   const inside = spots.filter((s) => s.at >= a && s.end <= b);       // "leak under kitchen sink" names its own
   if (inside.length) return { spots: inside, same: true, tight: true };
   const ni = spots.findIndex((s) => s.at >= b), pi = (ni < 0 ? spots.length : ni) - 1;
   const prev = pi >= 0 && spots[pi].end <= a ? spots[pi] : undefined, next = ni >= 0 ? spots[ni] : undefined;
   const before = prev ? t.slice(Math.min(past(prev), a), a) : "", after = next ? t.slice(b, next.at) : "";
-  if (prev && before.length < 48 && RIGHT_AT.test(before)) return { spots: groupBack(t, spots, pi, thing), same: true, tight: !before.trim() };
+  if (prev && before.length < 48 && RIGHT_AT.test(before)) return { spots: groupBack(t, spots, pi, what), same: true, tight: !before.trim() };
   if (next && after.length < 60 && IN_THE.test(after) && !STOP.test(after)) {
     const ahead = groupAhead(t, spots, ni);
-    while (ahead.length > 1 && ITS_OWN.test(t.slice(past(ahead[ahead.length - 1])))) ahead.pop();
+    while (ahead.length > 1 && (ITS_OWN.test(t.slice(past(ahead[ahead.length - 1]))) || (/,/.test(t.slice(past(ahead[ahead.length - 2]), ahead[ahead.length - 1].at)) && NEXT_JOB.test(t.slice(past(ahead[ahead.length - 1])))))) ahead.pop();
     return { spots: ahead, same: true, tight: true };
   }
-  if (prev && !/[.;]/.test(before)) return { spots: groupBack(t, spots, pi, thing), same: true, tight: false };
-  if (next && !/[.;]/.test(after)) return { spots: groupAhead(t, spots, ni), same: true, tight: false };
-  return { spots: prev ? groupBack(t, spots, pi, thing) : [], same: false, tight: false };
+  if (prev && !/[.;]/.test(before)) return { spots: groupBack(t, spots, pi, what), same: true, tight: false };
+  if (next && !/[.;]/.test(after)) return { spots: groupAhead(t, spots, ni), same: true, tight: false, loose: true };
+  return { spots: prev ? groupBack(t, spots, pi, what) : [], same: false, tight: false };
 }
 
 // What is said about a thing: the words around it, up to the next thing. POs
@@ -383,7 +480,7 @@ function placeOf(t: string, spots: Spot[], a: number, b: number, thing = false):
 const TO_DO = "(?:replac\\w*|install\\w*|repair\\w*|fix(?!tur)\\w*|adjust\\w*|tighten\\w*|provid\\w*|suppl(?:y|ies)|remov\\w*|chang(?:e|ing)|swap\\w*|un\\s*clog\\w*|re\\s*glaz\\w*|caulk\\w*|clean\\w*|insulat\\w*|secur(?:e|ing)|paint\\w*|plaster\\w*|scrap(?:e|ing|ed)|prim(?:e|ing|ed)|patch\\w*|skim\\w*|spackl\\w*|new)";
 const WORN_PAINT = "(?:peel\\w*|chip\\w*|flak\\w*|crack\\w*|loose|bubbl\\w*)\\s+paint\\b";
 const WRONG = `(?:${WORN_PAINT}|missing|loose|broken|busted|damaged?|crack\\w*|leak\\w*|drip\\w*|peel\\w*|chip\\w*|bubbl\\w*|bulg\\w*|buckl\\w*|flak\\w*|torn|ripp\\w*|curl\\w*|bent|rott\\w*|rust\\w*|clog\\w*|stuck|defective|inoperable|exposed|mold\\w*|mildew\\w*|stain\\w*|holes?|expired|chirp\\w*|beep\\w*|fail\\w*|wrong|needs?|not\\s+\\w+|doesn'?t\\s+\\w+|off\\s+(?:the\\s+|its\\s+)?(?:track|hinge)s?)`;
-const ACTS = g(`\\b${TO_DO}\\b(?:(?:\\s*(?:,|and\\b|or\\b)\\s*|\\s+)${TO_DO}\\b)*`), STATES = g(`\\b${WRONG}`), ANY_WORD = new RegExp(`\\b(?:${TO_DO}|${WRONG})\\b`);
+const IS_WRONG = new RegExp(`\\b${WRONG}`), ACTS = g(`\\b${TO_DO}\\b(?:(?:\\s*(?:,|and\\b|or\\b)\\s*|\\s+)${TO_DO}\\b)*`), STATES = g(`\\b${WRONG}`), ANY_WORD = new RegExp(`\\b(?:${TO_DO}|${WRONG})\\b`);
 const LINK = /,|\b(?:and|then|also|plus)\b/g;
 // "scrape, plaster and paint the bathroom", "bathroom: scrape plaster paint": a piece of work of its own, not said of what comes next
 const DETS = `(?:\\s+(?:the|entire|whole|full|all|of|in|both|his|her|their|\\d|one|two|three|four|${ORDINAL}))*`;
@@ -391,9 +488,14 @@ const TRADE_ROOM = g(`${TRADES.source}${DETS}\\s+${ROOM_SRC}(?:\\s*(?:,|and\\b)\
 const ROOM_TRADE = g(`\\b${ROOM_SRC}(?:\\s*\\d)?\\s*:?\\s*(?:(?:needs?|to|be|is|are|has|have|must|should|requires?)\\s+)*${TRADES.source}`);
 
 const PLACE_AFTER = new RegExp(`^\\s*(?:(?:in|inside|of|at|on)\\s+(?:the\\s+)?(?:\\w+\\s+)?|(?:${ORDINAL})\\s+)?${ROOM_SRC}\\b`);
-const NEXT_ROOM = new RegExp(`\\b${ROOM_SRC}\\b`);
 type Span = [a: number, b: number];
-type Said = (a: number, b: number) => { before: string; after: string };
+type Said = (a: number, b: number) => { before: string; after: string; shared: string };
+// "replace the faucet, range hood and closet door", "faucet and range hood
+// missing": said once, meant for each. Nothing but small words and rooms
+// stands between them
+const JOINT = new RegExp(`^(?:[\\s,]|\\b(?:and|or|plus|also|the|a|an|old|both|all|his|her|their|one|two|three|four|\\d{1,2}|${ORDINAL})\\b|\\b${ROOM_SRC}\\b)+$`);
+const FOR_ALL = g(`\\b(?:${TO_DO}|missing|broken|busted|damaged|defective|inoperable|not\\s+working|stick(?:s|ing|y)?|stuck|squeak\\w*|(?:not|n't)\\s+(?:open|shut|lock|close|latch)\\w*|hard\\s+to\\s+(?:open|close|lock))\\b`);
+const TRADE_LAST = new RegExp(`${TRADE}\\s*$`), ONLY_SMALL = new RegExp(`^(?:\\s|\\b(?:the|a|an|both|all|new|old|\\d|one|two|three|${ORDINAL})\\b|\\b${ROOM_SRC}\\b)*$`);
 // where the words between two things stop being the first one's, and where they start being the second one's
 function shareOut(gap: string, verbFirst: boolean, nextHasOwn: boolean): [stop: number, start: number] {
   const n = gap.length, states = [...gap.matchAll(STATES)], hidden = states.filter((m) => /paint$/.test(m[0]));
@@ -401,10 +503,13 @@ function shareOut(gap: string, verbFirst: boolean, nextHasOwn: boolean): [stop: 
   const links = [...gap.matchAll(LINK)];
   if (act) {
     const at = act.index as number, before = gap.slice(0, at), link = links.filter((m) => (m.index as number) < at).pop();
+    // ("ceiling scrape plaster paint, replace toilet": the last of them is said of what follows)
+    const last = act[0].match(/^(.*\S)\s*(,|\band\b)\s*((?:un\s|re\s)?\w+)$/);
+    if (last && !verbFirst && !A_TRADE.test(last[3]) && (last[2] === "," || TRADE_LAST.test(last[1])) && ONLY_SMALL.test(gap.slice(at + act[0].length))) return [at + last[1].length, at + act[0].length - last[3].length];
     if (verbFirst) return [at, at];
     if (link && !/[a-z]/.test(before.slice((link.index as number) + link[0].length))) return [at, at];      // "…, replace the hood"
     if (nextHasOwn) return [n, n];
-    return new RegExp(`\\b${WRONG}`).test(before) ? [at, at] : [n, 0];
+    return IS_WRONG.test(before) ? [at, at] : [n, 0];
   }
   if (!states.length) return [n, 0];
   if (nextHasOwn) return [n, n];
@@ -427,10 +532,10 @@ function wordsOf(t: string, spans: Span[]): Said {
   const before: string[] = [], after: string[] = [];
   const words = (i: number): string => (i + 1 < marks.length && marks[i + 1][0] < bounds[i][1] ? t.slice(marks[i][1], marks[i + 1][0]) : t.slice(marks[i][1], Math.max(marks[i][1], bounds[i][1])));
   const has = (i: number, verbFirst: boolean): boolean => {
-    if (new RegExp(`\\b(?:${TO_DO}|${WRONG})\\b`).test(t.slice(marks[i][0], marks[i][1]))) return true;
+    if (ANY_WORD.test(t.slice(marks[i][0], marks[i][1]))) return true;
     const w = words(i), next = i + 1 < marks.length && marks[i + 1][0] < bounds[i][1];
     if (next && !/[a-z]/.test(w)) return has(i + 1, verbFirst);
-    return next && verbFirst ? new RegExp(`\\b${WRONG}`).test(w) : ANY_WORD.test(w);
+    return next && verbFirst ? IS_WRONG.test(w) : ANY_WORD.test(w);
   };
   marks.forEach(([a, b], i) => {
     const [from, to] = bounds[i], first = i === 0 || marks[i - 1][1] <= from, last = i === marks.length - 1 || marks[i + 1][0] >= to;
@@ -441,18 +546,29 @@ function wordsOf(t: string, spans: Span[]): Said {
     const gap = t.slice(b, marks[i + 1][0]), [stop, begin] = shareOut(gap, verbFirst, has(i + 1, verbFirst));
     after[i] = gap.slice(0, stop); before[i + 1] = gap.slice(begin);
   });
+  const forAll = (w: string): string => (w.match(FOR_ALL) || []).join(" "), shared = marks.map(() => "");
+  for (let i = 0; i < marks.length; i++) {
+    let j = i;
+    const joint = (k: number): boolean => { const gap = k + 1 < marks.length && marks[k + 1][0] < bounds[k][1] ? t.slice(marks[k][1], marks[k + 1][0]) : ""; return /,|\b(?:and|or|plus|also)\b/.test(gap) && JOINT.test(gap); };
+    while (joint(j)) j++;
+    if (j === i) continue;
+    // (a room to be painted is one of the list too: "scrape plaster paint bedroom and radiator")
+    const verb = forAll(before[i] + (A_TRADE.test(t.slice(...marks[i])) ? ` ${t.slice(...marks[i])}` : "")), state = /\band\b/.test(t.slice(marks[j - 1][1], marks[j][0])) ? forAll(after[j]) : "";
+    for (let k = i; k <= j; k++) shared[k] = `${k > i ? verb : ""} ${k < j ? state : ""}`.trim();
+    i = j;
+  }
   return (a, b) => {
     const i = marks.findIndex((m) => a < m[1] && b >= m[0] && (a > m[0] || b > m[0] || a === b));
     if (i < 0) {      // not a thing of its own (the mold in "mold on the bathroom ceiling"): the words up to the things around it
       const s = sentenceOf(t, a), next = marks.find((m) => m[0] >= b), prev = marks.filter((m) => m[1] <= a).pop();
-      return { before: t.slice(Math.max(s.from, prev ? prev[1] : 0, a - 60), a), after: t.slice(b, Math.min(next ? next[0] : t.length, b + 90)).split(/[.;]/)[0] };
+      return { before: t.slice(Math.max(s.from, prev ? prev[1] : 0, a - 60), a), after: t.slice(b, Math.min(next ? next[0] : t.length, b + 90)).split(/[.;]/)[0], shared: "" };
     }
-    const tail = (t.slice(b, marks[i][1]) + after[i]).slice(0, 90), skip = tail.match(PLACE_AFTER)?.[0].length || 0, end = tail.slice(skip).search(NEXT_ROOM);
-    return { before: (before[i] + t.slice(marks[i][0], a)).slice(-60), after: end < 0 ? tail : tail.slice(0, skip + end) };
+    const tail = (t.slice(b, marks[i][1]) + after[i]).slice(0, 90), skip = tail.match(PLACE_AFTER)?.[0].length || 0, end = tail.slice(skip).search(A_ROOM);
+    return { before: (before[i] + t.slice(marks[i][0], a)).slice(-60), after: end < 0 ? tail : tail.slice(0, skip + end), shared: shared[i] };
   };
 }
 // how many: a number right in front, never an apartment's or a floor's
-const COUNT = /(?:^|[^\w#])\(?(\d{1,2}|two|three|four|five|six|both)\)?\s*(?:x\s+)?(?:(?:of|the|new|old|more|broken|damaged|cracked|missing|small|large|interior|bath\w*|bed\w*|kitchens?|living\w*|dining|hall\w*|room|closets?|cabinets?|smoke|full|sliding|bi\s*fold|folding|mirrored|wood\w*|metal|steel|hollow|solid|core|white|combo|carbon|monoxide|exhaust|light|window|radiator|steam|heat\w*|hot|water|base|wall|ceiling|upper|lower|overhead|loose|bent|torn|same)\s+){0,4}$/;
+const COUNT = /(?:^|[^\w#\u2024])\(?(\d{1,2}|two|three|four|five|six|both)\)?\s*(?:x\s+)?(?:(?:of|the|new|old|more|broken|damaged|cracked|missing|small|large|interior|bath\w*|bed\w*|kitchens?|living\w*|dining|hall\w*|room|closets?|cabinets?|smoke|full|sliding|bi\s*fold|folding|mirrored|wood\w*|metal|steel|hollow|solid|core|white|combo|carbon|monoxide|exhaust|light|window|radiator|steam|heat\w*|hot|water|base|wall|ceiling|upper|lower|overhead|loose|bent|torn|same)\s+){0,4}$/;
 const NOT_COUNT = /(?:#|\bno|\bapt|\bapartment|\bunit|\bfloor|\bfl|\bbldg|\bbuilding|\bsuite|\broom)\W*$/;
 const countOf = (t: string, spots: Spot[], a: number, b: number): number => {
   const before = t.slice(Math.max(0, a - 60, ...spots.map((s) => (s.no && s.no <= a ? s.no : 0))), a), m = before.match(COUNT);
@@ -466,6 +582,12 @@ const countOf = (t: string, spots: Spot[], a: number, b: number): number => {
 // "2 closet doors in bedroom 1 and bedroom 2" is two doors, not two in each
 const EACH = /\b(?:each|apiece|per\s+room|every)\b/;
 const share = (n: number, among: number, i: number): number => Math.floor(n / among) + (i < n % among ? 1 : 0);
+// "replace 2 closet doors in bedroom and 1 in hallway": the hallway's own number
+const perRoom = (t: string, among: Spot[], n: number): number[] => {
+  const own = among.map((x, i) => (i ? num(t.slice(past(among[i - 1]), x.at).match(/\b(\d{1,2}|one|two|three|four)\s+(?:in|on|at|for)\s+(?:the\s+)?$/)?.[1]) : 0)), open = own.filter((x) => !x).length;
+  let i = 0;
+  return own.map((x) => x || share(n, open, i++));
+};
 
 // words that look like a line on the sheet and are something else: spoken
 // for, so no line takes them, and left for the reader in lib/priceBook.ts
@@ -479,13 +601,16 @@ const ELSEWHERE = [FRONT_DOOR, CLOSET_DOOR, CABINET_DOOR,
   /\b(?:wall|ceiling)s?\s*(?:outlets?|sockets?|mount\w*|plates?|cabinets?|units?|lights?|lighting|lamps?|fixtures?|fans?|vents?|paper|heaters?|phones?|hooks?|ac|a\s*c)\b/g,
   /\b(?:kitchen|range|stove|box|window|ceiling)\s*(?:exhaust\s*)?(?:fans?|vents?)\b/g,
 ];
-const HANGS = new RegExp(`${THING}\\s+(?:\\w+\\s+)?(?:in|on|off|at|from|of|to|into|through)\\s+(?:(?:the|a|his|her|${ORDINAL})\\s+|${ROOM_SRC}\\s+)*$`);
+const PAINT_ONLY = /\bpaint(?:ing)?\s+(?:(?:the|all|both|\d)\s+)*$/;
+const HANGS = new RegExp(`${THING}\\s+(?:\\w+\\s+)?(?:in|on|off|at|from|of|to|into|through)\\s+(?:(?:the|a|his|her|${ORDINAL})\\s+)*(?:${ROOM_SRC}\\s+)?$`);
 const hangsOn = (t: string, a: number, said: Said): boolean => {
   const lead = t.slice(Math.max(0, a - 80), a), m = lead.match(HANGS), { before } = said(a, a);
   return (!!m && !NEAR.test(lead.slice(0, m.index)))
-    || (/\b(?:on|off|from|to|against|into|through|along)\s+(?:the\s+|a\s+|that\s+)?$/.test(before) && !WORN.test(before) && !new RegExp(TRADE).test(before));
+    || (/\b(?:on|off|from|to|against|into|through|along)\s+(?:the\s+|a\s+|that\s+)?$/.test(before) && !WORN.test(before) && !A_TRADE.test(before));
 };
+const placedBy = (x: string): Room | "" => (/\b(?:bathtub|tub|toilet|shower)s?\b/.test(x) ? "bath" : /\b(?:stove|oven|refrigerator|fridge|counter|countertop)s?\b/.test(x) ? "kitchen" : "");
 const WANTED = either(NEW, FIX, BAD);
+const ASKED = /\b(?:replac\w*|install\w*|new|provid\w*|suppl(?:y|ied|ies)|chang(?:e|ed|ing)|swap\w*)\b/;       // a new one, said outright
 // "new paint", "cracked paint": said of the paint, not of the thing under it
 const PAINTWORK = new RegExp(`\\b(?:new|fresh|missing|damaged?|crack\\w*|loose|chang\\w*|repair\\w*|fix\\w*)\\s+(?:coats?\\s+of\\s+)?${TRADE}`, "g");
 // wording typed in Settings is already plain words turned into a pattern; one that can't be used is skipped
@@ -500,11 +625,11 @@ const DOORS = new Set(PARTNER_SHEET.filter((p) => isInsideDoor(p.key) && p.key !
 // leaves out the room: "Door replacement" under "Bedroom door is broken" is
 // that bedroom's door, "Wall repair" under "Bedroom: hole in wall" that wall.
 const KIN: [name: string, keys: RegExp][] = [["gfi", /_gfi/], ["closet door", /closet_door$/], ["closet shelf", /closet_(?:shelf|rod)/], ["tile", /_tile/], ["faucet", /_faucet/], ["caulk", /_caulk$/],
-  ["floor", /_floor$/], ["door", /^(?:fb_interior_door|hqs_(?:bath|bed)_door)$/], ["tri wing", /window_screw$/], ["window", /_window(?:_pane)?$/]];
+  ["floor", /_floor$/], ["door", /^(?:fb_interior_door|hqs_(?:bath|bed)_door)$/], ["cabinet", /^(?:fb_cabinet|hqs_bath_sink_cabinet)$/], ["tri wing", /window_screw$/], ["window", /_window(?:_pane)?$/]];
 const kinOf = (key: string): string => KIN.find(([, keys]) => keys.test(key))?.[0] || key;
-interface Named { rooms: Map<string, Spot[]>; doors: { p: PriceItem; spots: Spot[] }[]; spots: Spot[] }     // the rooms a text names for each thing, and the doors inside the apartment
-interface About { seen: Map<string, Spot[]>; others: Map<string, Spot[]>; doors: Named["doors"]; only?: Spot }
-const NOTHING: About = { seen: new Map(), others: new Map(), doors: [] };
+interface Named { rooms: Map<string, Spot[]>; doors: { p: PriceItem; spots: Spot[] }[]; sinks: { p: PriceItem; spots: Spot[] }[]; spots: Spot[] }     // the rooms a text names for each thing, the doors inside the apartment and the sink cabinets
+interface About { seen: Map<string, Spot[]>; others: Map<string, Spot[]>; doors: Named["doors"]; sinks: Named["doors"]; only?: Spot; under?: Spot; paint?: boolean }     // under: the room the PO is headed with. paint: "Paint" stands on a line of its own
+const NOTHING: About = { seen: new Map(), others: new Map(), doors: [], sinks: [] };
 const together = (list: Named[]): Map<string, Spot[]> => {
   const out = new Map<string, Spot[]>();
   for (const { rooms } of list) for (const [k, ss] of rooms) for (const x of ss) { const had = getOr(out, k, () => [] as Spot[]); if (!had.some((y) => y.id === x.id)) had.push(x); }
@@ -515,6 +640,11 @@ const onlyRoom = (list: Named[]): Spot | undefined => {
   const all = list.flatMap((n) => n.spots), ids = [...new Set(all.map((x) => x.id))], named = ids.filter((id) => !id.endsWith("|") || !ids.some((o) => o !== id && o.startsWith(id)));
   return named.length === 1 ? all.find((x) => x.id === named[0]) : undefined;
 };
+// "HQS Inspection Failure Bathroom" over the row "Door replacement": the heading is where all of it is
+const ROOM_HEADING = new RegExp(`^(?:[^a-z]|\\b(?:pre|hqs|hsq|nspire|inspection|failures?|failed|repairs?|items?|work|the|in|${ORDINAL})\\b|\\b${ROOM_SRC}\\b)+$`);
+const headed = (texts: string[]): Spot | undefined => { const t = texts.map(tidy).find((x) => A_ROOM.test(x) && ROOM_HEADING.test(x)), at = t ? spotsIn(t) : []; return at.length === 1 ? at[0] : undefined; };
+// a place in the building and nothing else
+const PLACE_ONLY = /^(?:[^a-z]|\b(?:bldg|building|stair\w*|halls?|hallways?|corridors?|landings?|lobby|vestibule|basement|roof|floors?|levels?|\d+(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|top|ground|public|common|areas?|the|on|of|in|at|and|to)\b)+$/;
 const roomsFor = (about: About, kin: string, where: Where, spots: Spot[]): Spot[] => {
   if (!where.spots.length) return about.seen.get(kin) || (!spots.length && about.only ? [about.only] : []);
   // a room only carried over from the row before gives way to the one the PO names for this very thing
@@ -526,11 +656,22 @@ const roomsFor = (about: About, kin: string, where: Where, spots: Spot[]): Spot[
 // (off: the line is switched off in Settings. Its work waits for a person and
 // never moves on to another line: "cabinet door" to "cabinet", a closer to be
 // adjusted to a new closer. again: the same door as elsewhere on the PO)
-interface Hit { p: PriceItem | null; a: number; b: number; spots: Spot[]; n: number; tight: boolean; each?: boolean; sf?: string; off?: boolean; again?: boolean }
-const switchedOff = (book: PriceItem[]): PriceItem[] => {
+// ns: how many in each of its rooms, when the PO's one number is for rooms that have lines of their own
+interface Hit { p: PriceItem | null; a: number; b: number; spots: Spot[]; n: number; ns?: number[]; tight: boolean; each?: boolean; feet?: Span; off?: boolean; paint?: boolean; again?: boolean; asked?: boolean }
+const FEET = /(\d[\d,]*(?:\u2024\d+)?)\s*(?:sq\s*(?:ft|feet)|sf|sqft|square\s*(?:ft|feet|foot))\b/g;
+// "plaster 100 sq ft bathroom wall and replace 40 sq ft of floor tiles": each
+// number belongs to the work it stands nearest to
+const feetOf = (t: string, a: number, b: number, rivals: Span[]): { n: number; at: Span } | null => {
+  const { from, words } = sentenceOf(t, a), far = ([x, y]: Span, p: number, q: number) => (p >= y ? p - y : x >= q ? x - q : 0);
+  const all = [...words.matchAll(FEET)].map((m) => ({ n: parseFloat(pointed(m[1]).replace(/,/g, "")) || 0, at: [from + (m.index as number), from + (m.index as number) + m[0].length] as Span }));
+  const mine = all.filter(({ at }) => !rivals.some(([x, y]) => (y <= a || x >= b) && x >= from && x < from + words.length && far([x, y], ...at) < far([a, b], ...at)));
+  return mine.sort((x, y) => far([a, b], ...x.at) - far([a, b], ...y.at))[0] || null;
+};
+const OFF_LINES = new WeakMap<PriceItem[], PriceItem[]>();
+const switchedOff = (book: PriceItem[]): PriceItem[] => getOr(OFF_LINES, book, () => {
   const has = new Set(book.map((p) => p.key)), kinds = new Set(book.map((p) => p.when));
   return PARTNER_SHEET.filter((p) => !has.has(p.key) && (!p.when || kinds.has(p.when)));
-};
+});
 // work that is what it says, whatever is painted beside it
 const ITSELF = /clog|caulk|glaz|insulat|clean|saniti|disinfect|leak|expos|bare|remov|adjust|replac|install|repair|missing|wrong|batter|electrician|need/;
 function thingsIn(t: string, spots: Spot[], book: PriceItem[], said: Said, about: About, named: Named): Hit[] {
@@ -538,36 +679,51 @@ function thingsIn(t: string, spots: Spot[], book: PriceItem[], said: Said, about
     .map((m) => ({ p: null, a: m.index as number, b: (m.index as number) + m[0].length, spots: [], n: 0, tight: false }));
   const hits: Hit[] = ELSEWHERE.flatMap(spokenFor);
   const look = (p: PriceItem, re: RegExp, rule?: Rule, off = false) => {
+    // (what else the square feet could be of)
+    const rivals = (a: number): Span[] => [...t.matchAll(g(SURFACE)), ...t.matchAll(g(TRADE)), ...t.matchAll(g(ROCK.source)), ...[...t.matchAll(re)].filter((x) => x.index !== a)].map((x) => [x.index as number, (x.index as number) + x[0].length]);
     for (const m of t.matchAll(re)) {
       if (!m[0].trim()) continue;
       const a = m.index as number, b = a + m[0].length, lead = t.slice(Math.max(0, a - 80), a);
-      const where = placeOf(t, spots, a, b, true), w = said(a, b), words = `${w.before}|${m[0]}|${w.after}`;
+      const where = placeOf(t, spots, a, b, "thing"), w = said(a, b), words = `${w.before}|${m[0]}|${w.after}`;
       const sentence = sentenceOf(t, a).words;
-      let mine = where.spots;
+      let mine = where.spots, among = mine;
       if (rule) {
-        if (NEAR.test(lead) || WIRES_IN.test(lead) || (rule.here && HARDWARE_ON.test(lead))) continue;
-        if (DOORS.has(p.key) && ONLY_A_PART.test(t.slice(b, b + 80)) && !ASKED_NEW.test(lead)) { hits.push({ p: null, a, b, spots: [], n: 0, tight: false }); continue; }
+        const fitting = DOORS.has(p.key) && (HARDWARE_ON.test(lead) || (HARDWARE_ON_ALL.test(lead) && !ANY_WORD.test(`${/\bdoors?\b/.test(w.before) ? "" : w.before.replace(HARDWARE_ON_ALL, "")} ${w.after}`)));
+        const by = lead.match(DONE_BY);
+        if (by) { hits.push({ p: null, a: a - (lead.length - (by.index as number)), b, spots: [], n: 0, tight: false, off: true }); continue; }
+        if (NEAR.test(lead) || WIRES_IN.test(lead) || THROUGH.test(lead) || fitting) { if (THROUGH.test(lead) || fitting) hits.push({ p: null, a, b, spots: [], n: 0, tight: false }); continue; }
+        if (DOORS.has(p.key) && (ITS_PART.test(t.slice(b, b + 40)) || (ONLY_A_PART.test(t.slice(b, b + 80)) && !ASKED_NEW.test(lead)))) { hits.push({ p: null, a, b, spots: [], n: 0, tight: false }); continue; }
         if (rule.rooms) {
-          mine = !rule.here ? roomsFor(about, kinOf(p.key), where, spots) : where.same ? mine : about.seen.get("door") || [];
+          mine = !rule.here ? roomsFor(about, kinOf(p.key), where, spots) : where.same ? mine : about.seen.get("door") || (!spots.length && about.under ? [about.under] : []);
           // no room said: a tub is in the bathroom and a stove is in the kitchen
-          const hint = mine.length || rule.here ? "" : /\b(?:bathtub|tub|toilet|shower)s?\b/.test(sentence) ? "bath" : /\b(?:stove|oven|refrigerator|fridge|counter|countertop)s?\b/.test(sentence) ? "kitchen" : "";
+          // ("replace kitchen faucet. Caulk bathtub": that one too, though the PO was in the kitchen)
+          const so = `${t.slice(Math.max(0, a - 30), a).split(/[.;,]|\band\b/).pop()}${m[0]}${t.slice(b, b + 30).split(/[.;,]|\band\b/)[0]}`;
+          if (!rule.here && !where.tight && !A_ROOM.test(so) && placedBy(so)) mine = [];
+          const hint = mine.length || rule.here ? "" : placedBy(so) || placedBy(sentence);
           const fits = mine.filter((s) => rule.rooms?.includes(s.room));
           if (mine.length ? !fits.length : !rule.rooms.includes(hint)) continue;
-          mine = fits;
+          among = mine; mine = fits;
         }
         const partOf = hits.some((h) => !h.p && h.a <= a && h.b >= b && h.b - h.a > b - a);       // the "door" in "closet door"
         if (where.same && mine.length && !partOf) named.rooms.set(kinOf(p.key), [...(named.rooms.get(kinOf(p.key)) || []), ...mine]);
         if (isInsideDoor(p.key) && !off && !partOf) named.doors.push({ p, spots: mine });
-        if ((rule.needs && !rule.needs.test(words)) || rule.unless?.test(words)) continue;
+        if (p.key === "hqs_bath_sink_cabinet" && !off) named.sinks.push({ p, spots: mine });
+        const asWell = DOORS.has(p.key) ? t.slice(b, b + 60).split(/[.;,]|\band\b/)[0] : "";        // what is said of a door runs on past its lock: "bedroom door will not lock"
+        const alone = !!rule.place && !!about.paint && PLACE_ONLY.test(sentence);
+        if ((rule.needs && !rule.needs.test(words) && !rule.needs.test(w.shared) && !alone) || rule.unless?.test(`${words} ${w.shared} ${asWell}`)) { if (asWell) hits.push({ p: null, a, b, spots: [], n: 0, tight: false }); continue; }
         // "paint the closet doors", "bathroom door peeling paint": painting, not a new door
         const around = `${w.before}|${w.after}`;
-        if (!rule.paint && new RegExp(TRADE).test(around) && !ITSELF.test(m[0]) && !WANTED.test(around.replace(PAINTWORK, " "))) { hits.push({ p: null, a, b, spots: [], n: 0, tight: false }); continue; }
+        if (!rule.paint && A_TRADE.test(around + w.shared) && !ITSELF.test(m[0]) && !WANTED.test(around.replace(PAINTWORK, " "))) {
+          const sf = p.unit === "SF" ? feetOf(t, a, b, rivals(a)) : null;
+          hits.push({ p: null, a, b, spots: [], n: 0, tight: false, ...(sf ? { feet: sf.at } : {}) }); continue;
+        }
       }
-      if (off) { hits.push({ p: null, a, b, spots: mine, n: 0, tight: where.tight, off }); continue; }
-      const sf = p.unit === "SF" ? sentence.match(/(\d[\d,]*(?:\.\d+)?)\s*(?:sq\s*(?:ft|feet)|sf|sqft|square\s*(?:ft|feet|foot))\b/) : null;
+      if (off) { hits.push({ p: null, a, b, spots: mine, n: 0, tight: where.tight, off, paint: rule?.paint }); continue; }
+      const sf = p.unit === "SF" ? feetOf(t, a, b, rivals(a)) : null;
       const count = countOf(t, spots, a, b);
-      const n = p.unit === "SF" ? parseFloat((sf?.[1] || "").replace(/,/g, "")) || 1 : rule?.once ? 1 : count > 1 ? count : mine.length === 1 ? mine[0].n : 1;
-      hits.push({ p, a, b, spots: mine, n, tight: where.tight, each: p.unit !== "SF" && (rule?.once || count < 2 || EACH.test(sentence)), ...(sf ? { sf: sf[0] } : {}) });
+      const n = p.unit === "SF" ? sf?.n || 1 : rule?.once ? 1 : count > 1 ? count : mine.length === 1 ? mine[0].n : 1;
+      const ns = p.unit !== "SF" && !rule?.once && count > 1 && among.length > 1 && !EACH.test(sentence) ? perRoom(t, among, count) : undefined;
+      hits.push({ p, a, b, spots: mine, n, ...(ns ? { ns: mine.map((x) => ns[among.indexOf(x)]) } : {}), tight: where.tight, each: p.unit !== "SF" && (rule?.once || count < 2 || EACH.test(sentence)), asked: ASKED.test(`${w.shared} ${words}`), ...(sf ? { feet: sf.at } : {}) });
     }
   };
   for (const p of book) {
@@ -584,73 +740,132 @@ function thingsIn(t: string, spots: Spot[], book: PriceItem[], said: Said, about
   // a door and no more, on a PO that names one inside the apartment: that one again, never the apartment's own
   const inside = [...new Set(about.doors.map((d) => d.p.key))];
   if (inside.length) for (const m of t.matchAll(/\bdoors?\b/g)) {
-    const a = m.index as number, b = a + m[0].length, where = placeOf(t, spots, a, b, true), w = said(a, b);
+    const a = m.index as number, b = a + m[0].length, where = placeOf(t, spots, a, b, "thing"), w = said(a, b);
     if (where.same && where.spots.length) continue;
     const { p, spots: at } = about.doors[0], sure = inside.length === 1 && !RULES.get(p.key)?.unless?.test(`${w.before}|${m[0]}|${w.after}`);
     hits.push({ p: sure ? p : null, a, b, spots: at, n: 1, tight: false, each: true, again: true });
   }
+  if (about.sinks.length) for (const m of t.matchAll(/\bcabinets?\b(?!\s*(?:doors?|drawers?|pulls?|knobs?|handles?|hinges?|shel\w*))/g)) {
+    const a = m.index as number, b = a + m[0].length, where = placeOf(t, spots, a, b, "thing");
+    if (!/\b(?:kitchen|base|wall|upper|lower|top|bottom|sink|medicine)\s*$/.test(t.slice(0, a)) && !(where.same && where.spots.length)) hits.push({ ...about.sinks[0], a, b, n: 1, tight: false, each: true, again: true });
+  }
   // the longest wording wins the words; on a tie the line for this one room
   // beats the line for any room, and one that is priced beats one that isn't. A line item they wrote themselves in
   // Settings beats them all, and the other reader prices it.
-  const wide = (h: Hit) => (h.p ? RULES.get(h.p.key)?.rooms?.length || 8 : 9);
+  const wide = (h: Hit) => (h.again ? 0 : h.p ? RULES.get(h.p.key)?.rooms?.length || 8 : 9);
   hits.sort((x, y) => (y.b - y.a) - (x.b - x.a) || wide(x) - wide(y));
   const kept: Hit[] = book.filter((p) => p.key.startsWith("own:")).flatMap((p) => spokenFor(typed(p.words)));
   for (const h of hits) {
-    // ("kitchen and bathroom faucets" is one word for two lines; "closet door" is never also a bedroom's door)
+    // ("kitchen and bathroom faucets", "bedroom and bathroom doors" are one word for two lines; "closet door" is never also a bedroom's door)
     const door = !!h.again || (!!h.p && !!RULES.get(h.p.key)?.here);
-    if (!kept.some((k) => h.a < k.b && k.a < h.b && (door || !k.p || !h.p || !k.spots.length || !h.spots.length || k.spots.some((s) => h.spots.includes(s))))) kept.push(h);
+    if (!kept.some((k) => h.a < k.b && k.a < h.b && ((door && (h.a !== k.a || h.b !== k.b)) || !k.p || !h.p || !k.spots.length || !h.spots.length || k.spots.some((s) => h.spots.includes(s))))) kept.push(h);
   }
   return kept;
 }
 
+// "living room scrape plaster paint, paint bathroom": a trade said over again, right in front of a room, is the next job
+interface Run { 0: string; index: number }
+const A_ROOM_NEXT = new RegExp(`^\\s*(?:(?:the|all|both|his|her|their|entire|whole|in|\\d|${ORDINAL})\\s+)*${ROOM_SRC}\\b`);
+const runsIn = (t: string): Run[] => [...t.matchAll(TRADES)].flatMap((m) => {
+  const at = m.index as number, words = [...m[0].matchAll(g(TRADE))], stem = (w: string): string => w.replace(/^re\s*/, "").slice(0, 4);
+  const i = words.findIndex((w, k) => k > 0 && words.slice(0, k).some((x) => stem(x[0]) === stem(w[0])) && /,|\band\b/.test(m[0].slice((words[k - 1].index as number) + words[k - 1][0].length, w.index)));
+  if (i < 0 || !A_ROOM_NEXT.test(t.slice(at + m[0].length))) return [{ 0: m[0], index: at }];
+  const cut = words[i].index as number, end = (words[i - 1].index as number) + words[i - 1][0].length;
+  return [{ 0: m[0].slice(0, end), index: at }, { 0: m[0].slice(cut), index: at + cut }];
+});
+
 const WITH_IT = /^(?:[\s,:]|\b(?:needs?|to|be|is|are|must|should|has|have|and|then|also|replac\w*|install\w*|new|it)\b)*/;
+const TRADE_FIRST = new RegExp(`^${TRADES.source}`);
 const WITH_ROOM = new RegExp(`^(?:\\s*(?:the|all|entire|whole|in|of|his|her|their|\\d|${ORDINAL})\\b)*\\s*(?:${ROOM_SRC}\\b|${SURFACE}|\\b(?:apartment|apt|unit)\\b)`);
 
-const AND_THE = "\\s*(?:,|and\\b|or\\b|plus\\b)?\\s*(?:(?:the|all|both|\\d|one|two|three|four)\\s+)*";
+const AND_THE = "\\s*(?:(?:,|and\\b|or\\b|plus\\b)\\s*)?(?:(?:the|all|both|\\d|one|two|three|four)\\s+)*";
 const MORE_OF_IT = new RegExp(`^(?:${AND_THE}${SURFACE})+`), FIRST_OF_IT = new RegExp(`(?:${SURFACE}${AND_THE})+$`);
 // "walls and ceiling in the bedroom", "kitchen wall and ceiling": both are that one room's
 function surfaceIn(t: string, spots: Spot[], a: number, b: number): Where {
   const end = b + (t.slice(b).match(MORE_OF_IT)?.[0].length || 0), start = (t.slice(0, a).match(FIRST_OF_IT)?.index ?? a);
   const next = spots.find((s) => s.at >= end), prev = [...spots].reverse().find((s) => s.end <= start);
   const ahead = !!next && /^\s*(?:in|inside|of|on|at)\s+(?:(?:the|both|his|her|their)\s+)*$/.test(t.slice(end, next.at));
-  return placeOf(t, spots, start < a && !ahead && prev && RIGHT_AT.test(t.slice(Math.min(past(prev), start), start)) ? start : a, end);
+  return placeOf(t, spots, start < a && !ahead && prev && RIGHT_AT.test(t.slice(Math.min(past(prev), start), start)) ? start : a, end, WORN_NEXT.test(t.slice(end)) ? "worn" : "surface");
 }
 
+const WORN_NEXT = /^\s*(?:(?:is|are|has|have|needs?|to|be|with)\s+)*(?:bubbl|chip|crack|damag|peel|hole|buckl|bulg|mold|mildew|leak|drip|water|stain|flak|scrap|plaster|paint|prim|repair|patch)/;
+const HOLE_IN = /\bholes?\s+(?:in|on|through)\s+(?:the\s+)?(?:\w+\s+)?$/;
 // a leak that is over, or only what did the damage
-const DRY = /\b(?:after|from|due\s+to|because\s+of|old|past|previous|fixed)\s+(?:\w+\s+){0,2}leaks?\b|\b(?:no\s+longer|not|isn'?t|stopped|was|were|been)\s+(?:\w+\s+)?(?:leaking|dripping)\b|\bleaks?\s+(?:damaged?\b|(?:(?:is|was|were|has|have|been|now|already)\s+)*(?:repaired|fixed|stopped|resolved|corrected|sealed|done)\b)/g;
+const DRY = /\b(?:after|from|by|due\s+to|because\s+of|caused\s+by|no|old|past|previous|fixed)\s+(?:\w+\s+){0,2}leaks?\b|\b(?:no\s+longer|not|isn'?t|stopped|was|were|been)\s+(?:\w+\s+)?(?:leaking|dripping)\b|\bleaks?\s+(?:damaged?\b|(?:(?:is|was|were|has|have|been|now|already)\s+)*(?:repaired|fixed|stopped|resolved|corrected|sealed|done)\b)/g;
 
 // ---- one text: its things, and on an HQS job its walls, ceilings and rooms ----
 interface Entry { n: number; wall?: { n: number; key: string }; ceiling?: string; leak?: string; whole?: boolean; full?: boolean; said?: number[] }   // said: the sentences that name its walls or ceiling
-interface OneText { counts: Map<string, Map<string, number>>; rooms: Map<string, Entry>; rest: string; flat: boolean; named: Named; wet: number; painted: boolean }
+interface OneText { asked: Set<string>; mends: boolean; counts: Map<string, Map<string, number>>; rooms: Map<string, Entry>; rest: string; flat: boolean; named: Named; wet: number; wetIn: Map<string, number>; painted: boolean; left: Left[] }
 const OFF = "off";
+const ONTO = new RegExp(`^\\s*(?:'s\\s*)?(?:\\d\\s+|the\\s+)?(?:${THING}|${SURFACE})`), ONTO_ONLY = new RegExp(`^\\s*(?:[(:]\\s*(?:(?:\\d|one|two|three|four|the|only)\\s+)*${SURFACE}|,\\s*(?:(?:\\d|one|two|three|four|only|just)\\s+)+${SURFACE}|,\\s*${SURFACE}\\s+only\\b)`);
+// Work with no line on the sheet: "replace toilet", "kitchen outlet not
+// working". It comes back in its own words, so it can go on the job at no price
+// instead of dropping out of sight beside the lines that have one.
+export interface Left { what: string; noun: string; room: string }
+const ROOM_NAME: Record<Room, string> = { bath: "Bathroom", kitchen: "Kitchen", bed: "Bedroom", living: "Living room", hall: "Hallway" };
+const AT_THE = new RegExp(`\\b(?:on|off|in|inside|from|to|at)\\s+(?:(?:the|a|an|his|her|their)\\s+|${ROOM_SRC}\\s+)*$`);
+const LEAK_BY = new RegExp(`\\bleak\\w*\\s+(?:(?:is|coming|from)\\s+)*(?:under|underneath|beneath|below|behind)\\s+(?:(?:the|a|his|her|their)\\s+|${ROOM_SRC}\\s+)*$`);      // "leak under the bathroom sink"
+const SMALL_TALK = /\b(?:pre|hqs|hsq|nspire|inspection|failures?|failed|inspect\w*|court\s+ordered|please|asap|repairs)\b/g;
+function leftIn(t: string, spots: Spot[], kept: Hit[], blank: Span[], said: Said): Left[] {
+  const out: Left[] = [], things: Span[] = [];
+  for (const m of t.matchAll(g(THING))) {
+    const a = m.index as number, b = a + m[0].length, last = things[things.length - 1];
+    if (last && !/\S/.test(t.slice(last[1], a))) last[1] = b; else things.push([a, b]);     // "stove door"
+  }
+  for (const [a, b] of things) {
+    if (kept.some((k) => k.p && k.a < b && a < k.b) || blank.some(([x, y]) => x < b && a < y)) continue;
+    const lead = t.slice(Math.max(0, a - 80), a), w = said(a, b), own = `${w.before} ${w.after}`.replace(TRADES, " ");
+    if (!LEAK_BY.test(lead) && (NEAR.test(lead) || THROUGH.test(lead) || WIRES_IN.test(lead) || HARDWARE_ON.test(lead) || AT_THE.test(lead))) continue;
+    // (the paint on it is in the paint line already)
+    if (!ANY_WORD.test(own) && !w.shared.replace(TRADES, " ").trim()) continue;
+    const { spots: at, same } = placeOf(t, spots, a, b, "thing"), room = same || at.length === 1 ? at[0] : undefined;
+    const bare = (x: string): string => (ANY_WORD.test(own) ? x.replace(TRADES, " ") : x);        // "…scrape plaster paint, replace toilet" is the toilet's
+    const words = `${/\S/.test(w.before.replace(SMALL_TALK, "").replace(ROOM, "")) ? "" : `${w.shared} `}${bare(w.before)}${t.slice(a, b)}${bare(w.after)}`.replace(SMALL_TALK, " ").replace(/\s+/g, " ").replace(/^[\s,:.()]+|(?:[\s,:(]|\b(?:and|the|in|of|on|at|to)\b)+$/g, "").replace(/^(?:and|the|in|of|also|then)\s+/, "");
+    const named = room && !A_ROOM.test(words) ? `${ROOM_NAME[room.room]}: ${words}` : words;
+    out.push({ what: (named.charAt(0).toUpperCase() + named.slice(1)).replace(/\blivingroom/gi, (x) => (x[0] === "L" ? "Living room" : "living room")).replace(/\u2024/g, ".").slice(0, 120).trim(), noun: t.slice(a, b).replace(/s$/, ""), room: room?.room || "" });
+  }
+  return out;
+}
+const LIST_ON = new RegExp(`^\\s*(?:(?:\\d\\s+|the\\s+|and\\s+)*${SURFACE}\\s*)*(?:,|and\\b)\\s*(?:and\\s+)?(?:(?:the|both|\\d|${ORDINAL})\\s+)*$`);
 const WHOLE_JOB = ["scrap", "prim", "plaster|skim|spackl|patch", "paint"].map((x) => new RegExp(x));      // the sheet's own words for a whole room
+const THING_BEFORE = new RegExp(`${THING}(?:\\s*:\\s*|\\s+)(?:(?!${ROOM_SRC}\\b|${SURFACE})\\w+\\s+){0,6}$`), BETWEEN_THEM = new RegExp(`${THING}|${SURFACE}|${TRADE}`);
+const STRAIGHT_ON = new RegExp(`^(?:[\\s:]|\\b(?:the|all|of|both|his|her|their|entire|whole|full|apartment|apt|unit|one|two|three|\\d|${ORDINAL})\\b)*$`), THROUGHOUT = new RegExp(`^(?:[\\s:]|\\b(?:the|all|of|in|throughout|paint|${ORDINAL})\\b)*$`);
+const OWN_THING = new RegExp(`^\\s*(?:\\d\\s+)?((?:(?!(?:and|or|the|plus)\\b|${ROOM_SRC}\\b|${SURFACE}|${TRADE})[a-z]+\\s+){0,2}?)(?!${SURFACE})(?:${ANY_THING.source})(.*)$`),
+  NOT_PAINTED = /^\s*(?:the\s+|\d\s+)?(?:(?:exhaust|smoke|carbon|monoxide|co2?|light|bath|kitchen|shower|toilet|sink)\s+)*(?:gf(?:c?i|ic)s?|outlets?|receptacles?|switch(?:es)?|lights?|fixtures?|fans?|vents?|sinks?|faucets?|(?:bath)?tubs?|showers?|showerheads?|toilets?|refrigerators?|fridges?|stoves?|ovens?|hoods?|detectors?|alarms?|mirrors?|intercoms?|soap\s*dish(?:es)?|(?:grab|towel)\s*(?:bars?|racks?)|(?:paper|tissue|cup|tooth\s*brush)\s*holders?|stoppers?|caulk\w*|(?:un)?clog\w*|counters?|countertops?|screens?|guards?)\b/,
+  OF_A_THING = new RegExp(`^\\s*(?:(?!replac|repair|install|fix|new\\b|remov|adjust|unclog|caulk|leak|clog|${ROOM_SRC}\\b)\\w+\\s+){0,2}?${THING}`), ITS_SURFACE = new RegExp(`^\\s*(?:\\d\\s+)?${SURFACE}`);
+const IN_ROOM = new RegExp(`^\\s*(?:in|on|inside|throughout)\\s+(?:(?:the|all|both|his|her|their|entire|whole|${ORDINAL})\\s+)*$`);
 const ALL_OF = /\b(?:entire|whole|full|complete|all)\b/;
 const OTHER_ROOMS = /\b(?:dens?|laundry|utility|pantr(?:y|ies)|nurser(?:y|ies)|vestibules?)\b/;
 function readOne(text: string, book: PriceItem[], hqs: boolean, worn: boolean, about: About = NOTHING): OneText {
-  const t = tidy(text), spots = spotsIn(t), named: Named = { rooms: new Map(), doors: [], spots };
+  const t = tidy(text), spots = spotsIn(t), named: Named = { rooms: new Map(), doors: [], sinks: [], spots };
   const has = new Set(book.map((p) => p.key)), sheet = [...book.filter((p) => p.sheet), ...switchedOff(book)];
   const spansOf = (re: RegExp): Span[] => [...t.matchAll(re)].filter((m) => m[0].trim()).map((m) => [m.index as number, (m.index as number) + m[0].length]);
   const said = wordsOf(t, [...sheet.flatMap((p) => { const r = RULES.get(p.key); return r && !r.paint ? [...spansOf(r.words), ...(r.also ? spansOf(r.also) : [])] : []; }), ...ELSEWHERE.flatMap(spansOf)]);
   const kept = thingsIn(t, spots, book, said, about, named);
   const counts: OneText["counts"] = new Map(), rooms: OneText["rooms"] = new Map();
-  const blank: Span[] = kept.filter((h) => h.off || (h.again && !h.p)).map((h) => [h.a, h.b]);
+  const blank: Span[] = [...kept.filter((h) => h.off || (h.again && !h.p)).map((h): Span => [h.a, h.b]), ...kept.flatMap((h) => (!h.p && h.feet ? [h.feet] : []))];
   const things = kept.filter((h): h is Hit & { p: PriceItem } => !!h.p);
+  // painting that is the line itself (a radiator, a stair landing) is paid for in it, and waits with it when it is switched off
+  const listed: Spot[] = [];
+  for (const h of kept) if (h.p ? RULES.get(h.p.key)?.paint : h.paint) {
+    // ("paint radiator and bedroom": and that bedroom)
+    const ni = PAINT_ONLY.test(t.slice(0, h.a)) ? spots.findIndex((x) => x.at >= h.b) : -1;
+    if (ni >= 0 && /^\s*(?:,|and\b)\s*(?:and\s+)?(?:the\s+)?$/.test(t.slice(h.b, spots[ni].at)) && !ANY_THING.test(t.slice(past(spots[ni])).split(/[.;,]/)[0])) { listed.push(...groupAhead(t, spots, ni, "painting")); continue; }
+    const { from, words } = sentenceOf(t, h.a), before = words.slice(0, h.a - from), after = words.slice(h.b - from), on = said(h.a, h.b);
+    for (const [part, at, of] of [[before, from, on.before], [after, h.b, on.after]] as const) for (const m of part.matchAll(TRADES)) if (of.includes(m[0])) blank.push([at + (m.index as number), at + (m.index as number) + m[0].length]);
+  }
+  const asked = new Set(things.filter((h) => h.asked).map((h) => h.p.key));
   let flat = things.some((h) => isFlat(h.p.key));
 
   for (const h of things) {
     const rule = RULES.get(h.p.key), mine = getOr(counts, h.p.key, () => new Map<string, number>());
     (h.spots.length ? h.spots.map((s) => s.id) : ["|"]).forEach((id, i, ids) => {
       // (square feet nobody gave stay at 1, to be measured, however many rooms there are)
-      const n = h.each ? h.n : h.p.unit === "SF" ? (i ? 0 : h.n) : share(h.n, ids.length, i);
+      const n = h.ns ? h.ns[i] : h.each ? h.n : h.p.unit === "SF" ? (i ? 0 : h.n) : share(h.n, ids.length, i);
       if (n) mine.set(id, Math.max(mine.get(id) || 0, n));
     });
     blank.push([h.a, h.b]);
-    if (h.sf) { const at = t.indexOf(h.sf, sentenceOf(t, h.a).from); blank.push([at, at + h.sf.length]); }
-    // painting that is the line itself (a radiator, a stair landing) is paid for in it
-    if (rule?.paint) {
-      const { from, words } = sentenceOf(t, h.a), before = words.slice(0, h.a - from), after = words.slice(h.b - from), on = said(h.a, h.b);
-      for (const [part, at, of] of [[before, from, on.before], [after, h.b, on.after]] as const) for (const m of part.matchAll(TRADES)) if (of.includes(m[0])) blank.push([at + (m.index as number), at + (m.index as number) + m[0].length]);
-    }
+    if (h.feet) blank.push(h.feet);
     // "front entrance door, install security chain": the door is where the chain goes
     if (rule?.onDoor) for (const m of t.matchAll(FRONT_DOOR)) {
       const at = m.index as number, end = at + m[0].length;
@@ -663,11 +878,11 @@ function readOne(text: string, book: PriceItem[], hqs: boolean, worn: boolean, a
     }
     // "bedroom door to be replaced and painted": the paint goes with the new door
     if (DOORS.has(h.p.key)) {
-      const gap = t.slice(h.b).match(WITH_IT)?.[0].length || 0, at = h.b + gap, m = t.slice(at).match(new RegExp(`^${TRADES.source}`));
+      const gap = t.slice(h.b).match(WITH_IT)?.[0].length || 0, at = h.b + gap, m = t.slice(at).match(TRADE_FIRST);
       if (m && !/plaster|skim|spackl|patch/.test(m[0]) && !WITH_ROOM.test(t.slice(at + m[0].length))) blank.push([at, at + m[0].length]);
     }
     // "kitchen faucet": that kitchen is where the faucet is, not a room to paint
-    if (h.tight) for (const s of h.spots) if (!new RegExp(TRADE).test(t.slice(s.end, s.end + 40).split(/[.;,]|\band\b/)[0])) blank.push([s.at, s.end]);
+    if (h.tight) for (const s of h.spots) if (!A_TRADE.test(t.slice(s.end, s.end + 40).split(/[.;,]|\band\b/)[0])) blank.push([s.at, s.end]);
   }
   // "light fixture on the ceiling": the ceiling is where it hangs
   for (const m of t.matchAll(g(SURFACE))) {
@@ -676,29 +891,33 @@ function readOne(text: string, book: PriceItem[], hqs: boolean, worn: boolean, a
   }
 
   // ---- the rooms its painting and plastering is in ----
-  const runs = [...t.matchAll(TRADES)], wet = new Map<string, number>();
+  const runs = runsIn(t), wet = new Map<string, number>();
   const wetIn = (ss: Spot[]) => { for (const s of ss) wet.set(s.id, Math.max(wet.get(s.id) || 0, s.n)); };
-  const thingBefore = new RegExp(`${THING}(?:\\s*:\\s*|\\s+)(?:(?!${ROOM_SRC}\\b|${SURFACE})\\w+\\s+){0,6}$`), between = new RegExp(`${THING}|${SURFACE}|${TRADE}`);
-  const straightOn = new RegExp(`^(?:[\\s:]|\\b(?:the|all|of|both|his|her|their|entire|whole|full|one|two|three|\\d|${ORDINAL})\\b)*$`);
-  const onto = (ss: Spot[]): boolean => new RegExp(`^\\s*(?:'s\\s*)?(?:\\d\\s+|the\\s+)?(?:${THING}|${SURFACE})`).test(t.slice(past(ss[ss.length - 1])));
-  const ownThing = (x: Spot): boolean => { const m = t.slice(past(x)).split(/[.;]/)[0].match(new RegExp(`^\\s*(?:\\d\\s+)?(?!${SURFACE})(?:${ANY_THING.source})(.*)$`)); return !!m && ANY_WORD.test(m[1]); };
+  const ownThing = (x: Spot): boolean => { const m = t.slice(past(x)).split(/[.;]/)[0].match(OWN_THING); return !!m && ANY_WORD.test(`${m[1]} ${m[m.length - 1]}`); };
+  const ownSurface = (ss: Spot[]): boolean => { const x = ss[ss.length - 1], m = t.slice(past(x)).match(ITS_SURFACE); return !!m && WORN_NEXT.test(t.slice(past(x) + m[0].length)) && /^\s*,\s*$/.test(t.slice(past(ss[ss.length - 2]), x.at)); };
+  // ("paint bathroom towel bar missing": nobody paints a towel bar, so that is the bathroom, and a bar)
+  const onto = (ss: Spot[]): boolean => { const next = t.slice(past(ss[ss.length - 1])); return (ONTO.test(next) && !(NOT_PAINTED.test(next) && ownThing(ss[ss.length - 1]))) || (ONTO_ONLY.test(next) && !IS_WRONG.test(next.split(/[.;]/)[0])); };
   // (null: about a thing, or about a wall or ceiling counted already)
-  const roomsOf = (m: RegExpMatchArray): { spots: Spot[]; ahead: boolean; all: boolean } | null => {
-    const a = m.index as number, b = a + m[0].length, { from, words } = sentenceOf(t, a);
+  const roomsOf = (m: Run): { spots: Spot[]; ahead: boolean; all: boolean } | null => {
+    const a = m.index, b = a + m[0].length, { from, words } = sentenceOf(t, a);
     if (ROCK.test(words) || blank.some(([x, y]) => a < y && x < b)) return null;       // (spoken for: the paint on a new door, a radiator's)
     const plaster = /plaster|skim|spackl|patch/.test(m[0]);
     const ni = spots.findIndex((s) => s.at >= b), first = spots.find((s) => s.at >= from), so = t.slice(from, a);
     // "replace the outlet and paint bedroom": that bedroom, whatever came before it
-    const next = ni >= 0 && straightOn.test(t.slice(b, spots[ni].at));
-    const afresh = next && /(?:,|\b(?:and|then|also))\s*$/.test(so) && between.test(so.slice(so.search(new RegExp(`\\b${ROOM_SRC}\\b`)) + 1));
+    // ("smoke detector missing in hallway, paint bedroom", "replace bathroom door and peeling paint in living room")
+    const gap = ni >= 0 ? t.slice(b, spots[ni].at) : "", onward = so.match(/(?:,|\b(?:and|then|also))\s*(?:(?:peel|chip|flak|crack|bubbl|loos)\w*\s+(?:and\s+)?)*$/), done = onward ? so.slice(0, onward.index) : "";
+    const last = [...spots].reverse().find((s) => s.end <= a && s.at >= from), taken = !!last && TAKEN.test(t.slice(Math.max(0, last.at - 60), last.at));
+    const inIt = ni >= 0 && !!onward && IN_ROOM.test(gap) && ANY_THING.test(done) && ANY_WORD.test(done);
+    const next = ni >= 0 && (STRAIGHT_ON.test(gap) || inIt);
+    const afresh = next && !!onward && (inIt || taken || BETWEEN_THEM.test(so.slice(so.search(A_ROOM) + 1)));
     // "window frame peeling paint", "door to be replaced and painted", "paint the closet": about that thing, not the room
-    if (!plaster && !afresh && thingBefore.test(so)) return null;
-    if (new RegExp(`^\\s*(?:(?!replac|repair|install|fix|new\\b|remov|adjust|unclog|caulk|leak|clog|${ROOM_SRC}\\b)\\w+\\s+){0,2}?${THING}`).test(t.slice(b)) && !spots.some((s) => s.at >= from && s.end <= a && RIGHT_AT.test(t.slice(past(s), a)) && ANY_WORD.test(t.slice(b).split(/[.;]/)[0]))) return null;
+    if (!plaster && !afresh && THING_BEFORE.test(so)) return null;
+    if (OF_A_THING.test(t.slice(b)) && !spots.some((s) => s.at >= from && s.end <= a && RIGHT_AT.test(t.slice(past(s), a)) && ANY_WORD.test(t.slice(b).split(/[.;]/)[0]))) return null;
     const roomFirst = !!first && first.at < (runs.find((r) => (r.index as number) >= from)?.index ?? 0);
     // "plaster paint bathroom plaster paint bedroom": this PO says the work, then the room
     if (next && (!roomFirst || afresh)) {
-      const ahead = groupAhead(t, spots, ni);
-      while (ahead.length > 1 && ownThing(ahead[ahead.length - 1])) ahead.pop();
+      const ahead = groupAhead(t, spots, ni, "painting");
+      while (ahead.length > 1 && (ownThing(ahead[ahead.length - 1]) || ownSurface(ahead))) ahead.pop();
       return onto(ahead) ? null : { spots: ahead, ahead: true, all: ALL_OF.test(t.slice(b, spots[ni].at)) };
     }
     const place = placeOf(t, spots, a, b).spots;
@@ -706,8 +925,17 @@ function readOne(text: string, book: PriceItem[], hqs: boolean, worn: boolean, a
     return place.length && place[0].at >= b && onto(place) ? null : { spots: place, ahead: false, all: false };
   };
 
+  // "bathroom wall peeling, install sheetrock on kitchen wall": the bathroom's wall has nothing to do with the sheetrock
+  const rocky = (a: number, b: number): boolean => {
+    const { from, words } = sentenceOf(t, a);
+    if (!ROCK.test(words)) return false;
+    const piece = words.slice(words.lastIndexOf(",", a - from) + 1).split(",")[0], at = surfaceIn(t, spots, a, b);
+    if (ROCK.test(piece) || !at.same || !at.spots.length || !(IS_WRONG.test(piece) || A_TRADE.test(piece))) return true;
+    const its = [...words.matchAll(g(ROCK.source))].flatMap((m) => placeOf(t, spots, from + (m.index as number), from + (m.index as number) + m[0].length).spots);
+    return !its.length || its.some((x) => at.spots.some((y) => y.id === x.id));
+  };
   const surfaces = [...t.matchAll(g(SURFACE))].map((m) => ({ m, a: m.index as number, b: (m.index as number) + m[0].length })).filter(({ a, b }) =>
-    (worn || BARE.test(sentenceOf(t, a).words)) && !kept.some((k) => a < k.b && k.a < b) && !ROCK.test(sentenceOf(t, a).words) && !NEAR.test(t.slice(Math.max(0, a - 80), a)) && !hangsOn(t, a, said));
+    (worn || BARE.test(sentenceOf(t, a).words)) && !kept.some((k) => a < k.b && k.a < b) && !rocky(a, b) && !NEAR.test(t.slice(Math.max(0, a - 80), a)) && !hangsOn(t, a, said));
   if (hqs) {
     const onSheet = (k: string) => PARTNER_SHEET.some((p) => p.key === k);
     // the line for it, or "off" when that very line is switched off in Settings
@@ -715,8 +943,10 @@ function readOne(text: string, book: PriceItem[], hqs: boolean, worn: boolean, a
     const entry = (s: Spot): Entry => { const e = getOr<string, Entry>(rooms, s.id, () => ({ n: s.n })); e.n = Math.max(e.n, s.n); flat = true; return e; };
     for (const { m, a, b } of surfaces) {
       const { before, after } = said(a, b), words = `${before} ${after}`, wall = m[0].startsWith("wall");
-      const hole = /\bholes?\b/.test(words) && !/\b(?:bubbl|chip|crack|peel|damag)\w*/.test(words), minor = /\bminor\b/.test(words);
-      const found = surfaceIn(t, spots, a, b), where = roomsFor(about, wall ? "wall" : "ceiling", found, spots), count = countOf(t, spots, a, b), total = count > 1 && where.length > 1 && !EACH.test(sentenceOf(t, a).words);
+      const hole = (/\bholes?\b/.test(words) || HOLE_IN.test(t.slice(0, a))) && !/\b(?:bubbl|chip|crack|peel|damag)\w*/.test(words), minor = /\bminor\b/.test(words);
+      const found = surfaceIn(t, spots, a, b);
+      if (found.loose && !IN_THE.test(t.slice(b, found.spots[0].at)) && ITS_SURFACE.test(t.slice(past(found.spots[0])))) { blank.push([a, b]); continue; }
+      const where = roomsFor(about, wall ? "wall" : "ceiling", found, spots), count = countOf(t, spots, a, b), total = count > 1 && where.length > 1 && !EACH.test(sentenceOf(t, a).words);
       if (found.same) named.rooms.set(wall ? "wall" : "ceiling", [...(named.rooms.get(wall ? "wall" : "ceiling") || []), ...where]);
       for (const [i, s] of where.entries()) {
         let key: string | undefined;
@@ -728,12 +958,14 @@ function readOne(text: string, book: PriceItem[], hqs: boolean, worn: boolean, a
           e.wall = { n: Math.max(e.wall?.n || 0, n), key: e.wall && e.wall.key !== key ? pick(s.room, "wall") || key : key };
         } else {
           // leaking now, not "after leak"
-          const wetNow = /\b(?:leaking|leaks?|drip\w*)\b/.test(after.replace(DRY, "")) || /\b(?:leaking|dripping)\s+(?:\w+\s+){0,2}$/.test(before) || /(?:^|[^a-z\s]|\b(?:water|active|hqs|is|a|the)\b)\s*leaks?\s+(?:coming\s+)?(?:from|through|in)\s+(?:\w+\s+){0,2}$/.test(before);
+          const wetNow = /\b(?:leaking|leaks?|drip\w*)\b/.test(after.replace(DRY, "")) || /\b(?:leaking|dripping)\s+(?:\w+\s+){0,2}$/.test(before) || /\bactive\s+leaks?\s+(?:\w+\s+){0,3}$/.test(before.replace(DRY, "")) || /(?:^|[^a-z\s]|\b(?:water|active|hqs|is|a|the)\b)\s*leaks?\s+(?:coming\s+)?(?:from|through|in)\s+(?:\w+\s+){0,2}$/.test(before);
           const leak = wetNow ? pick(s.room, "ceiling_leak") : undefined;
           // (the sheet has no hallway ceiling: the hallway's own line is the one that covers it)
           key = leak || pick(s.room, ...(/\b(?:mold[ys]?|mildew\w*)\b/.test(words) ? ["ceiling_mold"] : hole ? ["ceiling_hole"] : minor ? ["ceiling_minor"] : []), "ceiling", ...(s.room === "hall" ? ["room"] : []));
           if (!key) continue;
           const e = entry(s);
+          // ("2 bedroom ceilings": a room has one, so that is two bedrooms)
+          if (m[0] === "ceilings" && where.length === 1) { const lead = t.slice(0, s.at), many = lead.match(/(?:^|[^\w#])(\d|two|three|four|both)\s+$/); if (many && !NOT_COUNT.test(lead.slice(0, lead.length - many[0].length + 1))) e.n = Math.max(e.n, Math.min(6, num(many[1]))); }
           if (leak) e.leak = leak; else e.ceiling = e.ceiling && e.ceiling !== key ? pick(s.room, "ceiling") || key : key;
         }
         const e = rooms.get(s.id);
@@ -743,7 +975,13 @@ function readOne(text: string, book: PriceItem[], hqs: boolean, worn: boolean, a
     }
     // the trades with no wall or ceiling to them ("bathroom scrape plaster paint") mean the whole room
     for (const m of runs) {
-      const at = roomsOf(m), { from, words } = sentenceOf(t, m.index as number), aSurface = new RegExp(SURFACE).test(words), full = !aSurface && WHOLE_JOB.every((x) => x.test(m[0]));
+      // "scrape plaster paint kitchen ceiling, bathroom, hallway": the rooms after that ceiling are on the list too
+      const b = (m.index as number) + m[0].length;
+      for (let k = spots.findIndex((s) => s.at >= b); k >= 0 && k + 1 < spots.length && LIST_ON.test(t.slice(past(spots[k]), spots[k + 1].at)) && (k > 0 && spots[k - 1].at >= b || THROUGHOUT.test(t.slice(b, spots[k].at))); k++) {
+        const s = spots[k + 1];
+        if (/^\s*(?:[.,;]|and\b|$)/.test(t.slice(past(s))) && !rooms.get(s.id)?.said && pick(s.room, "room")) entry(s).whole = true;
+      }
+      const at = roomsOf(m), { from, words } = sentenceOf(t, m.index as number), aSurface = A_SURFACE.test(words), full = !aSurface && WHOLE_JOB.every((x) => x.test(m[0]));
       if (!at) continue;
       // ("bathroom wall peeling. Plaster and paint bathroom" is that wall again, not the whole bathroom beside it)
       const place = at.spots.length ? at.spots : !spots.length && !aSurface && about.only && !about.seen.has("wall") && !about.seen.has("ceiling") ? [about.only] : [];
@@ -754,8 +992,10 @@ function readOne(text: string, book: PriceItem[], hqs: boolean, worn: boolean, a
       }
     }
   }
-  for (const { a, b } of surfaces) wetIn(surfaceIn(t, spots, a, b).spots);
-  for (const m of runs) wetIn(roomsOf(m)?.spots || []);
+  if (hqs) for (const x of listed) if (PARTNER_SHEET.some((p) => p.key === `hqs_${x.room}_room`)) { const e = getOr<string, Entry>(rooms, x.id, () => ({ n: x.n })); e.whole = true; flat = true; }
+  wetIn(listed.filter((x) => !rooms.has(x.id)));
+  for (const { a, b } of surfaces) wetIn(surfaceIn(t, spots, a, b).spots.filter((x) => !rooms.has(x.id)));
+  for (const m of runs) wetIn((roomsOf(m)?.spots || []).filter((x) => !rooms.has(x.id)));
   // ("repair bathroom after leak" is that bathroom's plaster and paint)
   for (const m of t.matchAll(g(`\\b(?:repair\\w*|restor\\w*|redo|fix)${DETS}\\s+(?=${ROOM_SRC}\\b(?!\\s*(?:'s\\s*)?(?:\\d\\s+)?(?:${ANY_THING.source})))`))) { const ni = spots.findIndex((s) => s.at >= (m.index as number)); if (ni >= 0) wetIn(groupAhead(t, spots, ni)); }
   for (const m of t.matchAll(g(ROCK.source))) wetIn(placeOf(t, spots, m.index as number, (m.index as number) + m[0].length).spots);
@@ -764,8 +1004,9 @@ function readOne(text: string, book: PriceItem[], hqs: boolean, worn: boolean, a
   for (const [a, b] of blank) rest = rest.slice(0, a) + " ".repeat(b - a) + rest.slice(b);
   // (nothing of theirs in it: the other reader gets the words exactly as they came)
   return {
-    counts, rooms, rest: blank.length || flat ? rest : text, flat, named,
-    wet: OTHER_ROOMS.test(t) ? 0 : [...wet.values()].reduce((x, y) => x + y, 0), painted: things.some((h) => RULES.get(h.p.key)?.paint),
+    asked, mends: counts.has("hqs_front_fix"), counts, rooms, rest: blank.length || flat ? pointed(rest) : text, flat, named,
+    wet: OTHER_ROOMS.test(t) ? 0 : [...wet.values()].reduce((x, y) => x + y, 0), wetIn: [...wet].reduce((m, [id, k]) => m.set(id.split("|")[0], (m.get(id.split("|")[0]) || 0) + k), new Map<string, number>()), painted: things.some((h) => RULES.get(h.p.key)?.paint),
+    left: leftIn(t, spots, kept, blank, said),
   };
 }
 
@@ -778,34 +1019,64 @@ const NOT_ASKED = [
   `\\b(?:(?:do|does|will|should|must)\\s+not|don'?t|doesn'?t|won'?t|no\\s+need\\s+(?:to|for))\\s+(?:(?:need|have|want|require)\\s+(?:(?:to|be|any|a|an|new|the)\\s+)*)?${DOING}[^.;,\\n]*?${ENDS}`,
   `\\bno\\s+(?:more\\s+|other\\s+|additional\\s+)?(?:work|paint(?:ing)?|plaster(?:ing)?|scrap(?:e|ing)|prim(?:er|ing)|repairs?|replacements?)\\b[^.;,\\n]*?${ENDS}`,
   `\\b(?:tenants?|residents?|owners?|super(?:intendent)?s?|management|maintenance|others?|someone\\s+else)\\s+(?:will|to|(?:is|are)\\s+going\\s+to)\\s+(?:(?:be|the|their|own|it)\\s+)*(?:paint|plaster|scrap|prim|replac|install|suppl|provid|handl|do\\b)\\w*[^.;,\\n]*?${ENDS}`,
-  `[^.;,\\n]*?\\b(?:already\\s+(?:been\\s+)?${DONE}|${DONE}\\s+already|not\\s+(?:needed|required|necessary|included|part\\s+of|in\\s+scope)|no\\s+longer\\s+(?:needed|required)|by\\s+others)\\b[^.;,\\n]*?${ENDS}`,
+  `[^.;,\\n]*?\\b(?:(?:is|are|was|were|looks?|seems?)\\s+(?:all\\s+|still\\s+)?(?:fine|ok(?:ay)?|good(?!\\s+(?:only|for))|in\\s+(?:good|fair)\\s+(?:condition|shape)|intact|undamaged|not\\s+damaged)|(?:was|were|has\\s+been|have\\s+been|got)\\s+(?:just\\s+|recently\\s+)?${DONE}|already\\s+(?:been\\s+)?${DONE}|${DONE}\\s+already|not\\s+(?:needed|required|necessary|included|part\\s+of|in\\s+scope)|no\\s+longer\\s+(?:needed|required)|by\\s+others)\\b[^.;,\\n]*?${ENDS}`,
 ].map((src) => new RegExp(src, "gi"));
-const askedFor = (text: string): string => NOT_ASKED.reduce((t, re) => t.replace(re, " "), (text || "").replace(/[\u2018\u2019\u02bc]/g, "'"));
+// ("bathroom ceiling leak has been repaired": the leak is done, the ceiling isn't)
+export const askedFor = remember((text: string): string => NOT_ASKED.reduce((t, re) => t.replace(re, (m) => (/\bleak/i.test(m) ? m : " ")), (text || "").replace(/[\u2018\u2019\u02bc]/g, "'")));
 
 // "Plaster/Paint", "Patch and paint as needed": a row that names the trade and nothing else
 const ONLY_TRADES = new RegExp(`^(?:[^a-z]|${TRADES.source}|\\b(?:hqs|hsq|nspire|and|or|the|as|if|needed|required|only|work|job|all|coats?|finish|areas?|affected)\\b)+$`);
-export const onlyTrades = (text: string): boolean => { const t = tidy(text); return new RegExp(TRADE).test(t) && ONLY_TRADES.test(t.replace(COATS, " ")); };
+export const onlyTrades = (text: string): boolean => { const t = tidy(text); return A_TRADE.test(t) && ONLY_TRADES.test(t.replace(COATS, " ")); };
+
+// "Bathroom faucet leaking" over the row "Replace bathroom faucet" is one
+// faucet: a new one when the PO asks for that outright, else the smaller price
+const SAME_THING: [less: string, more: string][] = [["hqs_bath_faucet_fix", "hqs_bath_faucet"], ["hqs_bath_faucet_fix", "hqs_bath_sink"], ["hqs_bath_faucet", "hqs_bath_sink"], ["hqs_detector_battery", "hqs_detector"], ["hqs_kitchen_hood_loose", "hqs_kitchen_hood"],
+  ["hqs_kitchen_gfi", "hqs_kitchen_gfi_new"], ["hqs_closet_rod", "hqs_closet_rod_bent"], ["hqs_kitchen_cabinet_door", "hqs_kitchen_cabinet_parts"], ["hqs_kitchen_cabinet_door", "fb_cabinet"], ["hqs_kitchen_cabinet_parts", "fb_cabinet"], ["hqs_front_fix", "door"]];
+const oneOfTwo = (read: OneText[]): void => {
+  for (const [less, more] of SAME_THING) for (const x of read) for (const y of read) {
+    if (x === y || !x.counts.has(less) || x.counts.has(more) || !y.counts.has(more) || y.counts.has(less)) continue;
+    (y.asked.has(more) ? x.counts.delete(less) : y.counts.delete(more));
+  }
+};
 
 // Every line of theirs a PO asks for, and the words left over for the other
 // reader. The texts are the same PO said more than once (its description, its
 // rows), so the biggest count for a room wins and nothing is added up twice.
 // about: the PO the words are from, when they are only a part of it (one row).
-export interface SheetRead { lines: PriceLineOut[]; rest: string[]; wet: number[] }       // wet: how many rooms each text paints or plasters (0: it doesn't say)
+const FIRST_LOOK = new WeakMap<PriceItem[], Map<string, OneText>>();
+export interface SheetRead { lines: PriceLineOut[]; rest: string[]; wet: number[]; wetIn?: Map<string, number>[]; left?: Left[] }       // wet: how many rooms each text paints or plasters (0: it doesn't say)
 export function readPartnerSheet(said: string[], book: PriceItem[], about: string[] = said): SheetRead {
   const texts = said.map(askedFor), around = about === said ? texts : about.map(askedFor);
   const byKey = new Map(book.map((p) => [p.key, p])), hqs = book.some((p) => isFlat(p.key));
   const all = [...texts, ...(around === texts ? [] : around)].map(tidy).join(". ");
-  const worn = WORN.test(all) || new RegExp(TRADE).test(all);
-  const first = around.map((x) => readOne(x, book, hqs, worn)), named = first.map((r) => r.named);
+  const worn = WORN.test(all) || A_TRADE.test(all);
+  const kept = getOr(FIRST_LOOK, book, () => new Map<string, OneText>());
+  if (kept.size > 200) kept.clear();
+  const under = headed(around), paint = around.some((x) => tidy(x).split(/[.;]/).some((y) => /\bpaint/.test(y) && ONLY_TRADES.test(y)));
+  const first = around.map((x) => getOr(kept, `${hqs}${worn}${paint}${x}`, () => readOne(x, book, hqs, worn, { ...NOTHING, paint }))), named = first.map((r) => r.named);
   const read = texts.map((x, i) => readOne(x, book, hqs, worn, {
-    seen: together(named), others: together(named.filter((_, j) => around !== texts || j !== i)), doors: named.flatMap((x) => x.doors), only: onlyRoom(named),
+    under, paint,
+    seen: together(named), others: together(named.filter((_, j) => around !== texts || j !== i)), doors: named.flatMap((x) => x.doors), sinks: named.flatMap((x) => x.sinks), only: onlyRoom(named),
   }));
+  oneOfTwo(read);
+  if (read.some((r) => r.mends)) for (const r of read) if (!r.mends) r.rest = r.rest.replace(FRONT_DOOR, (m, ...x) => {
+    const at = x[x.length - 2] as number, all = x[x.length - 1] as string;
+    return NEW.test(sentenceOf(all.toLowerCase(), at).words) ? m : " ".repeat(m.length);
+  });
   const lines = new Map<string, PriceLineOut>();
   const put = (key: string, qty: number) => {
     const p = byKey.get(key), had = lines.get(key);
     if (had) had.qty = Math.round((had.qty + qty) * 100) / 100;
     else if (p && qty > 0) lines.set(key, { key, description: p.description, qty, unit: p.unit, unit_price: p.price });
   };
+
+  // the same bedrooms under other names ("master" and "small" above, "1" and "2" on the rows): the same work in as many of them is that work again
+  const beds = read.map((r) => [...r.rooms].filter(([id]) => /^bed\|./.test(id)).map(([, e]) => e));
+  const alike = (es: Entry[]): string => es.map((e) => `${e.n} ${e.wall?.n || 0} ${e.ceiling || ""} ${e.leak || ""} ${e.whole || ""}`).sort().join("/");
+  read.forEach((r, i) => {
+    if (beds[i].length > 1 && read.some((o, j) => j < i && beds[j].length === beds[i].length && alike(beds[j]) === alike(beds[i]) && ![...r.rooms.keys()].some((id) => /^bed\|./.test(id) && o.rooms.has(id))))
+      for (const id of [...r.rooms.keys()]) if (/^bed\|./.test(id)) r.rooms.delete(id);
+  });
 
   // ---- walls, ceilings and rooms ----
   const rooms = new Map<string, Entry & { whole2?: boolean }>();
@@ -831,6 +1102,7 @@ export function readPartnerSheet(said: string[], book: PriceItem[], about: strin
   }
   for (const [id, e] of rooms) {
     const whole = `hqs_${id.split("|")[0]}_room`, price = (k: string | undefined) => (k && byKey.get(k)?.price) || 0;
+    if (e.leak) e.ceiling = undefined;           // one ceiling, at the price of the leak
     const parts = (e.wall?.n || 0) * price(e.wall?.key) + price(e.ceiling), pieces = (e.wall?.n || 0) + (e.ceiling ? 1 : 0);
     // a room's walls and ceiling never cost more than the whole room does
     // (switched off in Settings, the whole room waits for a person, and so does what would cost more than it)
@@ -862,9 +1134,12 @@ export function readPartnerSheet(said: string[], book: PriceItem[], about: strin
   }
 
   // the walls are paid for at the sheet's price: no plaster, primer or paint goes beside them
-  const flat = read.some((r) => r.flat), whole = /^\s*(?:the\s+)?(?:entire\s+|whole\s+|full\s+)?(?:apartment|apt|unit)\b/;
+  const flat = read.some((r) => r.flat), whole = /^\s*(?:the\s+)?(?:entire\s+|whole\s+|full\s+)?(?:(?:\d|one|two|three|four)\s*(?:bed\s*rooms?|br|bdrm)\s*(?:\d\s*bath\w*\s*)?)?(?:apartment|apt|unit)\b(?!\s*[:(])/;
   // (and a row that only says "paint" under a wall, or a landing, that has its price is that painting again)
-  const paid = first.some((r) => r.flat || (r.painted && !new RegExp(TRADE).test(tidy(r.rest))));
-  const rest = read.map((r, i) => (paid && onlyTrades(texts[i]) ? "" : !flat ? r.rest : tidy(r.rest).split(/([.;])/).map((s) => (ROCK.test(s) ? s : s.replace(TRADES, (m, ...x) => (whole.test(s.slice((x[x.length - 2] as number) + m.length)) ? m : " ")).replace(COATS, " "))).join("")));
-  return { lines: [...lines.values()], rest, wet: read.map((r) => r.wet) };
+  const itsOwn = (r: OneText): boolean => r.painted && (!A_TRADE.test(tidy(r.rest)) || onlyTrades(r.rest));
+  const paid = first.some((r) => r.flat || itsOwn(r)) || read.some(itsOwn);
+  const rest = read.map((r, i) => (paid && (onlyTrades(texts[i]) || (r.painted && onlyTrades(r.rest))) ? "" : !flat ? r.rest : pointed(tidy(r.rest).split(/([.;])/).map((s) => (ROCK.test(s) ? s : s.replace(TRADES, (m, ...x) => (whole.test(s.slice((x[x.length - 2] as number) + m.length)) ? m : " ")).replace(COATS, " "))).join(""))));
+  const left: Left[] = [];
+  for (const x of read.flatMap((r) => r.left)) if (!left.some((y) => y.noun === x.noun && (y.room === x.room || !x.room || !y.room))) left.push(x);
+  return { lines: [...lines.values()], rest, wet: read.map((r) => r.wet), wetIn: read.map((r) => (r.wet ? r.wetIn : new Map<string, number>())), left };
 }

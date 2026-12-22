@@ -4,6 +4,8 @@
 // the number was misread or missing, the same place for the same money is
 // still the same job.
 
+import { onPartnerSheet } from "./partnerSheet";
+
 export const normPo = (v: string | null | undefined): string =>
   String(v || "").toLowerCase()
     // every label in front of the number goes: "Purchase Order No: 4471" → "4471"
@@ -54,3 +56,39 @@ export function findDupe<T extends PoLike>(rows: T[], probe: PoProbe): T | undef
 
 // the columns findDupe needs — one select shared by every path
 export const DUPE_COLS = "id,po_number,job_number,address,property_unit,amount,canceled,attachments,description,start_date,work_done,notes";
+
+// ---------- whose letter it is ----------
+// One of our own letters names the person at the office, not always the
+// company. A company said in the letter's own Bill To comes first; then the one
+// partner every earlier job billed to that office had. Two partners share an
+// office, so there the earlier jobs at the same building say whose it is, and
+// when they can't, the box stays empty for a person: whose job it is decides
+// whose prices it gets.
+export type BilledJob = { partner?: string | null; bill_to?: string | null; address?: string | null };
+const inWords = (v: string | null | undefined): string => ` ${String(v || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()} `;
+export function borrowPartner(letter: { billBlock: string; address?: string }, prior: BilledJob[]): string {
+  const jobs = prior.filter((p) => (p.partner || "").trim() && !/^\s*test\b/i.test(p.partner || ""));
+  // "Boulevard Together LLC" and "BOULEVARD TOGETHER TENANT LLC" are one partner
+  const who = (p: BilledJob): string => (onPartnerSheet({ partner: p.partner }) ? (/st\w{1,3}d/i.test(p.partner || "") ? "fairstead" : "boulevard")
+    : inWords(p.partner).replace(/ (?:llc|inc|corp|co|lp|the)(?= )/g, "").trim());
+  // the way most of its jobs write it
+  const most = (xs: BilledJob[]): string => {
+    const n = new Map<string, number>();
+    for (const x of xs) n.set((x.partner || "").trim(), (n.get((x.partner || "").trim()) || 0) + 1);
+    return [...n.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || "";
+  };
+  const only = (xs: BilledJob[]): string => (new Set(xs.map(who)).size === 1 ? most(xs) : "");
+  const block = inWords(letter.billBlock);
+  const said = jobs.filter((p) => inWords(p.partner).length > 5 && block.includes(inWords(p.partner))).sort((a, b) => inWords(b.partner).length - inWords(a.partner).length)[0];
+  if (said) return (said.partner || "").trim();
+  const line = letter.billBlock.split(/[\n,]/).map((l) => l.trim()).find((l) => onPartnerSheet({ partner: l }));
+  if (line) return line;
+  // (whole-number match: "10 Bank Street" must not hit "110 Bank Street", and "10 Bank St" is it too)
+  const street = (letter.billBlock.match(/\d+\s+[A-Za-z .]+/)?.[0] || "").trim().replace(/([a-z])\s+(?:st|street|ave|avenue|rd|road|blvd|boulevard|pl|place|dr|drive|ln|lane)\.?$/i, "$1");
+  if (!street) return "";
+  const re = new RegExp(`(^|[^0-9])${street.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9])`, "i");
+  const there = jobs.filter((p) => re.test(p.bill_to || ""));
+  const site = normAddr((letter.address || "").split(",")[0]);
+  // (a company can be named after its building: "75 Lewis Avenue LLC")
+  return only(there) || (site.length >= 6 ? only(there.filter((p) => normAddr((p.address || "").split(",")[0]) === site || normAddr(p.partner || "").startsWith(site))) : "");
+}

@@ -73,7 +73,8 @@ async function whereNow(db: Db, rows: string, p: Texted): Promise<string | null>
     const got = await db.get<Batch>(`texted_photos?${rows}&select=photos,how,status`);
     if (!got.ok) return null;
     if (got.rows.some((r) => r.how === MOVING)) { await new Promise((r) => setTimeout(r, 250)); continue; }
-    const on = got.rows.filter((r) => r.status !== "gone").map(has).filter(Boolean).pop();
+    // (thrown away is said of a picture that waits: one that is on a job by then is the job's)
+    const on = got.rows.filter((r) => r.status !== "gone" || !/^inbox\//.test(has(r) || "")).map(has).filter(Boolean).pop();
     if (on && /^inbox\//.test(on)) return on;
     if (!on && (/^inbox\//.test(p.path) || got.rows.some((r) => r.status === "gone" && has(r)))) return "";
     // on a job: only as long as the job has it too. (A second text about a door that was reported already is on the job, and on no row)

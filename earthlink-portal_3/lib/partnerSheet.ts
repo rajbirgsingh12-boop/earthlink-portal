@@ -724,8 +724,8 @@ const DOORS = new Set(PARTNER_SHEET.filter((p) => isInsideDoor(p.key) && p.key !
 const KIN: [name: string, keys: RegExp][] = [["gfi", /_gfi/], ["closet door", /closet_door$/], ["closet shelf", /closet_(?:shelf|rod)/], ["tile", /_tile/], ["faucet", /_faucet/], ["caulk", /_caulk$/],
   ["floor", /_floor$/], ["door", /^(?:fb_interior_door|hqs_(?:bath|bed)_door)$/], ["cabinet", /^(?:fb_cabinet|hqs_bath_sink_cabinet)$/], ["tri wing", /window_screw$/], ["window", /_window(?:_pane)?$/]];
 export const kinOf = (key: string): string => KIN.find(([, keys]) => keys.test(key))?.[0] || key;
-interface Named { bare: Set<string>; rooms: Map<string, Spot[]>; carried: Map<string, Spot[]>; doors: { p: PriceItem; spots: Spot[]; a?: number; n?: number }[]; sinks: { p: PriceItem; spots: Spot[] }[]; spots: Spot[]; front?: boolean; other: Set<string> }     // the rooms a text names for each thing, the doors inside the apartment and the sink cabinets (bare: what it names with no room, before it comes to one)
-interface About { bare?: Set<string>; carried?: Map<string, Spot[]>; front?: boolean; other?: Set<string>; seen: Map<string, Spot[]>; others: Map<string, Spot[]>; doors: Named["doors"]; sinks: Named["doors"]; only?: Spot; under?: Spot; paint?: boolean }     // under: the room the PO is headed with. paint: "Paint" stands on a line of its own
+interface Named { bare: Set<string>; rooms: Map<string, Spot[]>; carried: Map<string, Spot[]>; doors: { p: PriceItem; spots: Spot[]; a?: number; b?: number; n?: number }[]; sinks: { p: PriceItem; spots: Spot[] }[]; spots: Spot[]; front?: boolean; elsewhere?: boolean; other: Set<string> }     // the rooms a text names for each thing, the doors inside the apartment and the sink cabinets (bare: what it names with no room, before it comes to one)
+interface About { bare?: Set<string>; carried?: Map<string, Spot[]>; front?: boolean; elsewhere?: boolean; other?: Set<string>; seen: Map<string, Spot[]>; others: Map<string, Spot[]>; doors: Named["doors"]; sinks: Named["doors"]; only?: Spot; under?: Spot; paint?: boolean }     // under: the room the PO is headed with. elsewhere: a door of something else is named too, a cabinet's or a stove's. paint: "Paint" stands on a line of its own
 const NOTHING: About = { seen: new Map(), others: new Map(), doors: [], sinks: [] };
 const together = (list: Named[]): Map<string, Spot[]> => {
   const out = new Map<string, Spot[]>();
@@ -771,6 +771,13 @@ const feetOf = (t: string, a: number, b: number, rivals: Span[]): { n: number; a
   const mine = all.filter(({ at }) => !rivals.some(([x, y]) => (y <= a || x >= b) && x >= from && x < from + words.length && far([x, y], ...at) < far([a, b], ...at)));
   return mine.sort((x, y) => far([a, b], ...x.at) - far([a, b], ...y.at))[0] || null;
 };
+const DOOR_OF = /\b(?:cabinet|vanity|closet|pantry|stove|oven|microwave|refrigerator|fridge|freezer|dishwasher|washer|dryer|shower|tub|mail\s*box|screen|storm)\s+$/;      // whose door it is, when it is no room's
+// how many doors inside the apartment the PO names, each room with its own
+const doorsNamed = (about: About): number => {
+  const per = new Map<string, number>();
+  for (const d of about.doors) for (const x of d.spots.length ? d.spots : [{ id: "", n: 1 }]) per.set(`${d.p.key} ${x.id}`, Math.max(per.get(`${d.p.key} ${x.id}`) || 0, x.n, d.spots.length < 2 ? d.n || 0 : 0));
+  return [...per.values()].reduce((s, n) => s + n, 0);
+};
 const OFF_LINES = new WeakMap<PriceItem[], PriceItem[]>();
 const switchedOff = (book: PriceItem[]): PriceItem[] => getOr(OFF_LINES, book, () => {
   const has = new Set(book.map((p) => p.key)), kinds = new Set(book.map((p) => p.when));
@@ -815,7 +822,7 @@ function thingsIn(t: string, spots: Spot[], book: PriceItem[], said: Said, about
         const partOf = hits.some((h) => !h.p && h.a <= a && h.b >= b && h.b - h.a > b - a);       // the "door" in "closet door"
         if (!where.same && where.spots.length && mine.length && !partOf && !rule.here) named.carried.set(kinOf(p.key), mine);
         if (where.same && mine.length && !partOf) named.rooms.set(kinOf(p.key), [...(named.rooms.get(kinOf(p.key)) || []), ...mine]);
-        if (isInsideDoor(p.key) && !off && !partOf) named.doors.push({ p, spots: mine, a, n: countOf(t, spots, a, b) });
+        if (isInsideDoor(p.key) && !off && !partOf) named.doors.push({ p, spots: mine, a, b, n: countOf(t, spots, a, b) });
         if (p.key === "hqs_bath_sink_cabinet" && !off) named.sinks.push({ p, spots: mine });
         const asWell = DOORS.has(p.key) ? t.slice(b, b + 60).split(/[.;,]|\band\b/)[0] : "";        // what is said of a door runs on past its lock: "bedroom door will not lock"
         const alone = !!rule.place && !!about.paint && PLACE_ONLY.test(sentence);
@@ -833,7 +840,9 @@ function thingsIn(t: string, spots: Spot[], book: PriceItem[], said: Said, about
       if (where.loose && mine.length > 1 && A_TRADE.test(t.slice(b, mine[0].at))) mine = among = rule?.rooms ? mine.slice(0, 1) : [];
       const each = rule && !rule.rooms && p.unit !== "SF" ? inEach(t.slice(b, b + 120)) : 0;
       if (each) mine = among = [];
-      const count = each || countOf(t, spots, a, b) || (rule?.place ? floorsIn(sentence) : 0);
+      const all = each || countOf(t, spots, a, b) || (rule?.place ? floorsIn(sentence) : 0);
+      // ("Replace 3 doors" after 2 bathroom doors and the kitchen's: the third is the kitchen's)
+      const count = rule?.here && !where.same && all > 1 && (about.front || about.elsewhere) ? Math.max(1, Math.min(all, doorsNamed(about))) : all;
       const n = p.unit === "SF" ? sf?.n || 1 : rule?.once ? 1 : count > 1 ? count : mine.length === 1 && where.tight && !/(?:^|[^\w#])(?:1|one|a|an)\s+(?:\w+\s+){0,2}$/.test(lead) ? mine[0].n : 1;
       const ns = p.unit !== "SF" && !rule?.once && count > 1 && among.length > 1 && !EACH.test(sentence) ? perRoom(t, among, count) : undefined;
       hits.push({ p, a, b, spots: mine, n, ...(ns ? { ns: mine.map((x) => ns[among.indexOf(x)]) } : {}), tight: where.tight, ...(!where.same && !ns ? { carried: true } : {}), each: p.unit !== "SF" && (rule?.once || count < 2 || EACH.test(sentence)), asked: ASKED.test(p.key === "hqs_detector_battery" ? `${w.before} ${m[0]}` : /^hqs_kitchen_cabinet_/.test(p.key) && /,\s*$/.test(lead) && IS_WRONG.test(w.after) ? words : `${w.shared} ${words}`), ...(sf ? { feet: sf.at } : {}) });
@@ -853,6 +862,18 @@ function thingsIn(t: string, spots: Spot[], book: PriceItem[], said: Said, about
   // a door and no more, on a PO that names one inside the apartment: that one again, never the apartment's own
   const inside = [...new Set(about.doors.map((d) => d.p.key))];
   const wider = (a: number, b: number): boolean => hits.some((h) => h.a <= a && h.b >= b && h.b - h.a > b - a);
+  // ("closet door knob broken" over the row "replace door": that closet's, as long as these words name no other door)
+  const doorWords = [...t.matchAll(/\bdoors?\b/g)].map((m) => ({ a: m.index as number, b: (m.index as number) + m[0].length }));
+  const itsDoor = hits.find((h) => h.of)?.of, byItsKnob = !!itsDoor && isInsideDoor(itsDoor.p.key) && !named.doors.length && !named.front && doorWords.every((m) => wider(m.a, m.b));
+  // a door besides the ones that are counted here: a cabinet's, a stove's, the kitchen's, one that only needs its hinges
+  // ("closet door handle missing. Replace 2 doors" names one door, "bedroom door broken, closet door hinges broken" two)
+  named.elsewhere = !byItsKnob && doorWords.some((m) => {
+    const its = placeOf(t, spots, m.a, m.b, "thing"), of = hits.filter((h) => h.of && h.a <= m.a && h.b >= m.b).sort((x, y) => (y.b - y.a) - (x.b - x.a))[0]?.of;
+    if (of) return [...named.doors, ...about.doors].some((d) => d.p.key !== of.p.key || (d.spots.length > 0 && of.spots.length > 0 && !d.spots.some((x) => of.spots.some((y) => y.id === x.id))));
+    return !named.doors.some((d) => (d.a ?? -1) <= m.a && (d.b ?? -1) >= m.b) && (wider(m.a, m.b) || DOOR_OF.test(t.slice(0, m.a)) || ITS_PART.test(t.slice(m.b, m.b + 40)) || (its.same && its.spots.length > 0));
+  });
+  // ("Replace 2 doors" is only two of the door that was named when the PO names no other that could be the second one)
+  const another = !!about.front || !!named.front || !!about.elsewhere || named.elsewhere;
   // "Bedroom ceiling peeling. Door missing": the bedroom's, or the apartment's? A person says so, and it never goes out as the apartment's
   if (!inside.length && !about.front && !named.front) for (const m of t.matchAll(/\bdoors?\b/g)) {
     const a = m.index as number, b = a + m[0].length, where = placeOf(t, spots, a, b, "thing");
@@ -870,10 +891,12 @@ function thingsIn(t: string, spots: Spot[], book: PriceItem[], said: Said, about
     const there = (d: Named["doors"][number]): boolean => d.spots.some((x) => where.spots.some((y) => y.id === x.id)), only = ACTS_ON.test(`${w.before} ${w.after}`) && !IS_WRONG.test(`${w.before} ${w.after}`);
     if (where.spots.length && named.doors.some((d) => (/closet|cabinet/.test(d.p.key) ? !(only && there(d) && (d.a ?? a) < a) : d.spots.length > 0 && !there(d))) && ANY_WORD.test(`${w.before} ${w.after}`)) { hits.push({ p: null, a, b, spots: [], n: 0, tight: false, ask: true }); continue; }
     const { p, spots: one } = about.doors[0], sure = inside.length === 1 && !RULES.get(p.key)?.unless?.test(`${w.before}|${m[0]}|${w.after}`);
-    // ("Replace 2 doors" after the bathroom's and the bedroom's is those two. After one closet door it is two of that, unless the front door is the other)
-    const count = countOf(t, spots, a, b), many = count > 1 || /s$/.test(m[0]);
-    const all = many ? [...new Map(about.doors.filter((d) => d.p.key === p.key).flatMap((d) => d.spots.map((x): [string, Spot] => [x.id, x]))).values()] : [], at = all.length ? all : one;
-    const ns = at.map((x) => (many ? x.n : 1)), had = ns.length ? ns.reduce((s, x) => s + x, 0) : many ? Math.max(1, ...about.doors.map((d) => d.n || 1)) : 1, more = about.front || named.front ? 0 : Math.max(0, count - had);
+    // ("Replace 3 doors" after the bathroom's and the 2 bedroom doors is those three, each room with its own.
+    // After one closet door "Replace 2 doors" is two of that, unless the PO names another door that could be the second one)
+    const count = countOf(t, spots, a, b), many = count > 1 || /s$/.test(m[0]), per = new Map<string, { x: Spot; n: number }>();
+    for (const d of about.doors) if (many && d.p.key === p.key) for (const x of d.spots) per.set(x.id, { x, n: Math.max(per.get(x.id)?.n || 0, x.n, d.spots.length === 1 ? d.n || 0 : 0) });
+    const at = per.size ? [...per.values()].map((e) => e.x) : one, ns = at.map((x) => per.get(x.id)?.n || 1), had = ns.length ? ns.reduce((s, x) => s + x, 0) : many ? Math.max(1, ...about.doors.map((d) => d.n || 1)) : 1;
+    const oneDoor = new Set(about.doors.flatMap((d) => (d.spots.length ? d.spots.map((x) => x.id) : [""]))).size < 2 && !another, more = oneDoor ? Math.max(0, count - had) : 0;
     if (ns.length) ns[0] += more;
     hits.push({ p: sure ? p : null, a, b, spots: at, n: had + more, ...(ns.length ? { ns } : {}), tight: false, each: had + more < 2, again: true });
   }
@@ -892,11 +915,9 @@ function thingsIn(t: string, spots: Spot[], book: PriceItem[], said: Said, about
     const at = new Set(before.map((h) => h.a)), one = last.length === 1 && at.size === 1 ? last[0] : undefined, count = countOf(t, spots, a, b), whose = at.size === 1 ? before.find((h) => h.of)?.of : undefined;
     // ("closet door hinges broken, replace door": the closet's)
     if (!one && whose) { named.doors.push({ ...whose, a }); hits.push({ p: whose.p, a, b, spots: whose.spots, n: Math.max(1, count), tight: false, each: count < 2, again: true, asked: true }); continue; }
-    hits.push(one ? { ...one, a, b, n: Math.max(one.n, count), each: one.each && count < 2, ns: undefined, tight: false, again: true } : { p: null, a, b, spots: [], n: 0, tight: false, again: true });
+    hits.push(one ? { ...one, a, b, n: another ? one.n : Math.max(one.n, count), each: one.each && count < 2, ns: undefined, tight: false, again: true } : { p: null, a, b, spots: [], n: 0, tight: false, again: true });
   }
-  // ("closet door knob broken" over the row "replace door": that closet's, as long as these words name no other door)
-  const itsDoor = hits.find((h) => h.of)?.of;
-  if (itsDoor && isInsideDoor(itsDoor.p.key) && !named.doors.length && !named.front && ![...t.matchAll(/\bdoors?\b/g)].some((m) => !wider(m.index as number, (m.index as number) + m[0].length))) named.doors.push({ ...itsDoor, a: -1 });
+  if (byItsKnob && itsDoor && !named.doors.length) named.doors.push({ ...itsDoor, a: -1 });
   if (about.sinks.length) for (const m of t.matchAll(/\bcabinets?\b(?!\s*(?:doors?|drawers?|pulls?|knobs?|handles?|hinges?|shel\w*))/g)) {
     const a = m.index as number, b = a + m[0].length, where = placeOf(t, spots, a, b, "thing");
     if (!/\b(?:kitchen|base|wall|upper|lower|top|bottom|sink|medicine)\s*$/.test(t.slice(0, a)) && !(where.same && where.spots.length)) hits.push({ ...about.sinks[0], a, b, n: 1, tight: false, each: true, again: true });
@@ -1345,19 +1366,24 @@ const OF_ITS_OWN = /^\s*(?:(?:the|a|an|all|both|\d|two|three|front|entrance|entr
 const A_DOORS = /\bdoors?\s+(?:and\s+frames?\s+)?(?:(?:needs?|has|have|must|should|is|are|to|be|new|a|coat|of|and|rust\w*|peeling|chipp\w*|flaking|scrape[ds]?|sanded)\s+)+$/i;
 const FIRST_LOOK = new WeakMap<PriceItem[], Map<string, OneText>>();
 export interface SheetRead { lines: PriceLineOut[]; rest: string[]; wet: number[]; wetIn?: Map<string, number>[]; left?: Left[] }       // wet: how many rooms each text paints or plasters (0: it doesn't say)
-export function readPartnerSheet(said: string[], book: PriceItem[], about: string[] = said, alone = 0): SheetRead {
-  const texts = said.map(askedFor), po = texts.length - alone, its = texts.slice(0, po), around = about === said ? its : about.map(askedFor);
+// The texts are the PO's own first; then what a person typed on the job (typed), read in light of the PO, which is
+// never read in light of them; then the trades they typed with no room (alone), each by itself
+export function readPartnerSheet(said: string[], book: PriceItem[], about: string[] = said, alone = 0, typed = 0): SheetRead {
+  const texts = said.map(askedFor), po = texts.length - alone - typed, its = texts.slice(0, po), around = about === said ? its : about.map(askedFor);
   const byKey = new Map(book.map((p) => [p.key, p])), hqs = book.some((p) => isFlat(p.key));
-  const all = [...its, ...(about === said ? [] : around)].map(tidy).join(". ");
-  const worn = WORN.test(all) || A_TRADE.test(all);
   const kept = getOr(FIRST_LOOK, book, () => new Map<string, OneText>());
   if (kept.size > 200) kept.clear();
-  const under = headed(around), paint = around.some((x) => tidy(x).split(/[.;]/).some((y) => /\bpaint/.test(y) && ONLY_TRADES.test(y)));
-  const first = around.map((x) => getOr(kept, `${hqs}${worn}${paint}${x}`, () => readOne(x, book, hqs, worn, { ...NOTHING, paint }))), named = first.map((r) => r.named);
-  const read = texts.map((x, i) => i >= po ? readOne(x, book, hqs, true) : readOne(x, book, hqs, worn, {
-    under, paint, bare: new Set(named.flatMap((x) => [...x.bare])),
-    seen: together(named), carried: new Map(named.flatMap((x) => [...x.carried])), front: named.some((x) => x.front), other: new Set(named.flatMap((x) => [...x.other])), others: together(named.filter((_, j) => around !== its || j !== i)), doors: named.flatMap((x) => x.doors), sinks: named.flatMap((x) => x.sinks), only: onlyRoom(named),
-  }));
+  const lightOf = (around: string[], more: string[]) => {
+    const all = [...more, ...around].map(tidy).join(". "), worn = WORN.test(all) || A_TRADE.test(all);
+    const under = headed(around), paint = around.some((x) => tidy(x).split(/[.;]/).some((y) => /\bpaint/.test(y) && ONLY_TRADES.test(y)));
+    const first = around.map((x) => getOr(kept, `${hqs}${worn}${paint}${x}`, () => readOne(x, book, hqs, worn, { ...NOTHING, paint }))), named = first.map((r) => r.named);
+    return { first, read: (x: string, at: number): OneText => readOne(x, book, hqs, worn, {
+      under, paint, bare: new Set(named.flatMap((x) => [...x.bare])),
+      seen: together(named), carried: new Map(named.flatMap((x) => [...x.carried])), front: named.some((x) => x.front), elsewhere: named.some((x) => x.elsewhere), other: new Set(named.flatMap((x) => [...x.other])), others: together(named.filter((_, j) => j !== at)), doors: named.flatMap((x) => x.doors), sinks: named.flatMap((x) => x.sinks), only: onlyRoom(named),
+    }) };
+  };
+  const light = lightOf(around, around === its ? [] : its), first = light.first, beside = typed ? lightOf([...around, ...texts.slice(po, po + typed)], []) : light;
+  const read = texts.map((x, i) => i < po ? light.read(x, around === its ? i : -1) : i < po + typed ? beside.read(x, around.length + i - po) : readOne(x, book, hqs, true));
   oneOfTwo(read);
   if (read.some((r) => r.mends)) for (const r of read) if (!r.mends) r.rest = r.rest.replace(FRONT_DOOR, (m, ...x) => {
     const at = x[x.length - 2] as number, all = x[x.length - 1] as string;
@@ -1381,8 +1407,10 @@ export function readPartnerSheet(said: string[], book: PriceItem[], about: strin
   // ---- walls, ceilings and rooms ----
   const rooms = new Map<string, Entry & { whole2?: boolean }>();
   const special = (k: string | undefined) => !!k && !/_(?:wall|ceiling)$/.test(k);
-  for (const r of read) for (const [id, e] of r.rooms) {
+  read.forEach((r, i) => { for (const [id, e] of r.rooms) {
     const had = getOr<string, Entry & { whole2?: boolean }>(rooms, id, () => ({ n: e.n }));
+    // (the PO asked for the whole room: "Bathroom ceiling" typed beside it by a person is part of that, and never makes it less)
+    if (i >= po && had.whole && !had.wall && !had.ceiling) had.whole2 = true;
     had.n = Math.max(had.n, e.n);
     // ("hole in wall" says more than "wall repair")
     if (e.wall) had.wall = { n: Math.max(had.wall?.n || 0, e.wall.n), key: had.wall && (special(had.wall.key) || !special(e.wall.key)) ? had.wall.key : e.wall.key };
@@ -1391,11 +1419,11 @@ export function readPartnerSheet(said: string[], book: PriceItem[], about: strin
     // "plaster/paint bathroom" on the row under "bathroom ceiling peeling" is that ceiling
     // again, so the room counts only where the same text means both, or nothing says less
     if (e.whole) { had.whole = true; had.whole2 = had.whole2 || !!(e.wall || e.ceiling || e.full); }
-  }
+  } });
   // "bedroom walls" beside "first bedroom 4 walls, second bedroom 4 walls" is those bedrooms again, and "2 bedrooms" has bedroom 1 in it
-  const beside = new Set(read.flatMap((r) => [...r.beside]));
+  const apart = new Set(read.flatMap((r) => [...r.beside]));
   for (const [id, e] of [...rooms]) {
-    const among = id.endsWith("|") ? [...rooms].filter(([k]) => k !== id && k.startsWith(id) && !beside.has(k)).map(([, x]) => x) : [];
+    const among = id.endsWith("|") ? [...rooms].filter(([k]) => k !== id && k.startsWith(id) && !apart.has(k)).map(([, x]) => x) : [];
     if (!among.length) continue;
     for (const x of e.n > 1 ? among : among.slice(0, 1)) {
       if (!x.whole) { x.wall = x.wall || e.wall; x.ceiling = x.ceiling || e.ceiling; }
@@ -1429,17 +1457,19 @@ export function readPartnerSheet(said: string[], book: PriceItem[], about: strin
   if (!read.some((r) => r.two.has(TWO_DETECTORS))) for (const id of counts.get("hqs_detector_battery")?.keys() || []) counts.get("hqs_detector")?.delete(id);
   for (const [key, ids] of counts) {
     let named = 0;
-    for (const room of KINDS) named += ofKind(ids, room, beside);
+    for (const room of KINDS) named += ofKind(ids, room, apart);
     const total = Math.max(named, ids.get("|") || 0);
     put(key, RULES.get(key)?.once ? Math.min(1, total) : total);
   }
 
   // the walls are paid for at the sheet's price: no plaster, primer or paint goes beside them
-  const flat = read.some((r) => r.flat), whole = THE_WHOLE;
+  // (a wall that a person typed on the job is paid for, and the PO's own painting is still the PO's)
+  const flatAt = [read.slice(0, po).some((r) => r.flat), read.some((r) => r.flat)], whole = THE_WHOLE;
   // (and a row that only says "paint" under a wall, or a landing, that has its price is that painting again)
   const itsOwn = (r: OneText): boolean => r.painted && (!A_TRADE.test(tidy(r.rest)) || onlyTrades(r.rest));
-  const paid = first.some((r) => r.flat || itsOwn(r)) || read.slice(0, po).some(itsOwn);
-  const rest = read.map((r, i) => ((paid || (i >= po && itsOwn(r))) && (onlyTrades(texts[i]) || (r.painted && onlyTrades(r.rest))) ? "" : !flat ? r.rest : pointed(tidy(r.rest).split(/([.;])/).map((s) => (ROCK.test(s) ? s : s.replace(TRADES, (m, ...x) => (whole.test(s.slice((x[x.length - 2] as number) + m.length)) || OF_ITS_OWN.test(s.slice((x[x.length - 2] as number) + m.length)) || (A_DOORS.test(s.slice(0, x[x.length - 2] as number)) && !WITH_ROOM.test(s.slice((x[x.length - 2] as number) + m.length).toLowerCase())) ? m : " ")).replace(COATS, " "))).join(""))));
+  // (what was typed stands beside the PO and the rest that was typed; the PO's rows beside the PO alone)
+  const paid = first.some((r) => r.flat || itsOwn(r)) || read.slice(0, po).some(itsOwn), too = paid || beside.first.some((r) => r.flat || itsOwn(r));
+  const rest = read.map((r, i) => (((i < po ? paid : too) || (i >= po && itsOwn(r))) && (onlyTrades(texts[i]) || (r.painted && onlyTrades(r.rest))) ? "" : !flatAt[i < po ? 0 : 1] ? r.rest : pointed(tidy(r.rest).split(/([.;])/).map((s) => (ROCK.test(s) ? s : s.replace(TRADES, (m, ...x) => (whole.test(s.slice((x[x.length - 2] as number) + m.length)) || OF_ITS_OWN.test(s.slice((x[x.length - 2] as number) + m.length)) || (A_DOORS.test(s.slice(0, x[x.length - 2] as number)) && !WITH_ROOM.test(s.slice((x[x.length - 2] as number) + m.length).toLowerCase())) ? m : " ")).replace(COATS, " "))).join(""))));
   const left: Left[] = [];
   for (const x of read.flatMap((r) => r.left)) if (!left.some((y) => y.noun === x.noun && (y.room === x.room || !x.room || !y.room))) left.push(x);
   return { lines: [...lines.values()], rest, wet: read.map((r) => r.wet), wetIn: read.map((r) => (r.wet ? r.wetIn : new Map<string, number>())), left };

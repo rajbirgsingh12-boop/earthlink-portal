@@ -96,10 +96,9 @@ export async function shrinkAll(files: File[], cap: number): Promise<File[]> {
 
 // Pictures going into one file: together under `room` bytes. The light ones are
 // left as they are, the heavy ones go further down. One that won't (this
-// browser can't open it) takes its room from the others. When what is in the
-// file besides them is most of the `limit` (a PO whose own pages fill it), making
-// the photos worse would not help, and they stay as they are. When they are just
-// too many, they come out as small as they go.
+// browser can't open it) takes its room from the others. When the file stays over
+// the `limit` whatever is done (a PO whose own pages fill it, a hundred photos),
+// they are made worse only where that takes a third or more off the whole file.
 export async function fitPictures(files: File[], room: number, limit: number): Promise<File[]> {
   const out = [...files];
   const stuck = new Set<number>();
@@ -115,13 +114,14 @@ export async function fitPictures(files: File[], room: number, limit: number): P
       if (out[i].size > cap) stuck.add(i);
     }
   }
-  return room >= limit / 2 || out.reduce((n, f) => n + f.size, 0) <= room ? out : files;
+  const weigh = (list: File[]) => list.reduce((n, f) => n + f.size, 0), rest = limit - room;
+  return weigh(out) <= room || rest + weigh(out) <= ((rest + weigh(files)) * 2) / 3 ? out : files;
 }
 // Why a file is over the limit all the same: what is in it besides photos (`others`, "the videos weigh"), pictures this
 // device can't open to make them smaller, or just how many photos there are
 export function overWhy(limit: number, others: string, weigh: number, pics: File[] = [], each = Infinity): string {
   const stuck = pics.filter((f) => f.size > each), heavy = stuck.reduce((n, f) => n + f.size, 0);
-  if (Math.max(weigh, heavy) <= limit / 2) return "too many photos to go any smaller";
+  if (Math.max(weigh, heavy) <= limit / 2) return "too many photos for one file";
   return weigh >= heavy ? `${others} ${mbWords(weigh)}` : `${stuck[0].name}${stuck.length > 1 ? ` and ${stuck.length - 1} more` : ""} can't be made smaller on this device`;
 }
 

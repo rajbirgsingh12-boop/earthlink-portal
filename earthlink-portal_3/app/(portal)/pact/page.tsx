@@ -36,7 +36,7 @@ import { bigWords, fitPictures, fitsPdf, overWhy, shrinkAll, shrinkImage } from 
 import { photoLimits } from "@/lib/photoLimitsSaved";
 import { MB, mbWords } from "@/lib/photoLimits";
 import { parsePactPoText, type PactPoFields, type PoItem } from "@/lib/parsePactPo";
-import { priceLinesFor, normUnit, loadPrices, attnFrom, DEFAULT_ATTN, type PriceItem, type PriceStore, cleanLineWording, unitFor, mergePricedLines, linesFromPoRead, bookFor, PRICE_BOOK, buttonTexts, jobKeys, priceJob, pricedSays, sameLines, asListed, soldByThePiece, MOST_OF_ONE, ASK_ABOVE, typedOn } from "@/lib/priceBook";
+import { priceLinesFor, normUnit, loadPrices, attnFrom, DEFAULT_ATTN, type PriceItem, type PriceStore, cleanLineWording, unitFor, mergePricedLines, linesFromPoRead, bookFor, PRICE_BOOK, buttonTexts, saidOnJob, jobKeys, priceJob, pricedSays, sameLines, asListed, soldByThePiece, MOST_OF_ONE, ASK_ABOVE, typedOn, lineOff } from "@/lib/priceBook";
 import { isFlat } from "@/lib/partnerSheet";
 
 // the remembered rows go in before the first paint (on the server there is no paint to beat)
@@ -482,7 +482,7 @@ export default function Pact() {
       // Opening a job only fills what has no price yet: a new price on the
       // list, or a new line on it, reaches a job already here by the button.
       // Only the button takes lines off: old ones the partner's own sheet has its own line for.
-      const done = priceJob(texts, before, bookOf(live, texts.join(". "), list), auto ? { opening: true } : { refresh: true });
+      const done = priceJob(texts, before, bookOf(live, saidOnJob(texts, before, list), list), auto ? { opening: true } : { refresh: true });
       const says = [pricedSays(done, auto), from === "copy" ? OLD_COPY : ""].filter(Boolean).join(" ");
       if (!done.changed) {
         if (!auto) flash(says);
@@ -1325,8 +1325,8 @@ export default function Pact() {
   // "Price from list" leaves it alone from then on
   const commitLines = (j: Job, items: Item[]) => {
     const had = beforeEdit.current[j.id] ?? itemsOf(j), list = book?.items || PRICE_BOOK;
-    if (had.length !== items.length) { setItems(j, items, true); return; }
-    const texts = buttonTexts(j.description || "", had, list, j), theirs = bookOf(j, texts.join(". "), list);
+    if (had.length !== items.length) { setItems(j, lineOff(had, items), true); return; }
+    const texts = buttonTexts(j.description || "", had, list, j), theirs = bookOf(j, saidOnJob(texts, had, list), list);
     setItems(j, items.map((it, i) => typedOn(it, had[i], theirs, texts)), true);
   };
 
@@ -1393,7 +1393,7 @@ export default function Pact() {
     let why = "";
     for (const [i, file] of files.entries()) {
       const path = `${dir}${file.name}`;
-      if (placed[i].twin && added.some((a) => a.path === path)) continue; // (picked twice, in a zip and beside it: once is enough)
+      if ((placed[i].twin || placed[i].there) && added.some((a) => a.path === path)) continue; // (picked twice, in a zip and beside it: once is enough)
       // (over the storage's 50 MB a file: said before a long upload, not after it. A signal that drops is thrown, not answered)
       const { error } = placed[i].there ? { error: null } : file.size > 50 * 1024 * 1024 ? { error: { message: "too large" } } : await sb().storage.from("docs").upload(path, file, { upsert: true }).catch((e: unknown) => ({ error: { message: String(e) } }));
       if (error) {
@@ -1402,9 +1402,9 @@ export default function Pact() {
         if (!why || /too big/.test(w)) why = w; // a file too big says so over a bad signal
         continue;
       }
-      added.push({ name: file.name, path });
+      if (!added.some((a) => a.path === path)) added.push({ name: file.name, path });
       went.push(i);
-      if (missed.includes(file.name)) missed.splice(missed.indexOf(file.name), 1); // (its twin got through)
+      if (placed[i].twin && missed.includes(file.name)) missed.splice(missed.indexOf(file.name), 1); // (the same picture got through after all)
     }
     // one file: why it didn't go up; several: which ones, then why
     const missedMsg = !missed.length ? "" : files.length === 1 ? why

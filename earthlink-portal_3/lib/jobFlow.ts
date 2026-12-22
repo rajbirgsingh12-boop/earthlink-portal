@@ -213,7 +213,7 @@ export function measureLines(items: SfLine[]): MeasureLine[] {
       index, key, unit: (sf ? "SF" : room ? "ROOM" : "LF") as LineUnit, qty,
       has: qty > 1,   // the list's own lines start at 1 — that is the blank
       name: NAME_BY_KEY[key] || shortName(it.description),
-      words: [...(KEY_WORDS[key] || []), ...ownWords(it.description)],
+      words: [...(KEY_WORDS[key] || []), ...ownWords(/^(?:hqs|fb)_/.test(key) ? it.description.split(":")[0] : it.description)],
     };
   }).filter((l): l is MeasureLine => !!l);
 }

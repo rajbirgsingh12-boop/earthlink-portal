@@ -32,6 +32,9 @@ export default function WorkLines({ items, canPrice, bufferKey, onChange, onComm
   // the latest lines, for an Undo tapped after more typing
   const latest = useRef(items);
   latest.current = items;
+  // …and the save as it is by then: the one from the tap still thinks the line is there, and writes nothing
+  const save = useRef(onCommit);
+  save.current = onCommit;
 
   const update = (i: number, patch: Partial<WorkLine>, commit = false) => {
     const next = [...items];
@@ -44,7 +47,7 @@ export default function WorkLines({ items, canPrice, bufferKey, onChange, onComm
     flashWithUndo("Line removed", () => {
       const back = [...latest.current];
       back.splice(Math.min(i, back.length), 0, gone);
-      onCommit(back);
+      save.current(back);
     });
   };
   const add = () => {

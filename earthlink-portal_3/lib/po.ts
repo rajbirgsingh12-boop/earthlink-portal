@@ -79,10 +79,13 @@ export function borrowPartner(letter: { billBlock: string; address?: string }, p
   };
   const only = (xs: BilledJob[]): string => (new Set(xs.map(who)).size === 1 ? most(xs) : "");
   const block = inWords(letter.billBlock);
-  const said = jobs.filter((p) => inWords(p.partner).length > 5 && block.includes(inWords(p.partner))).sort((a, b) => inWords(b.partner).length - inWords(a.partner).length)[0];
-  if (said) return (said.partner || "").trim();
-  const line = letter.billBlock.split(/[\n,]/).map((l) => l.trim()).find((l) => onPartnerSheet({ partner: l }));
-  if (line) return line;
+  const lines = letter.billBlock.split(/[\n,]/).map((l) => l.replace(/^\s*(?:c\s*\/\s*o|care\s+of|attn\b\.?:?|attention\b:?)\s*/i, "").trim()).filter((l) => onPartnerSheet({ partner: l }));
+  const saidAll = jobs.filter((p) => inWords(p.partner).length > 5 && block.includes(inWords(p.partner))).sort((a, b) => inWords(b.partner).length - inWords(a.partner).length);
+  if (new Set([...saidAll.map(who), ...lines.map((l) => who({ partner: l }))]).size > 1) return "";
+  if (saidAll[0]) return (saidAll[0].partner || "").trim();
+  const line = lines[0];
+  // (a full company name stays as the letter writes it; a nickname, or a line with a person and a street in it, takes the name its jobs have)
+  if (line) return /\b(?:llc|inc|corp|lp)\b\.?$/i.test(line) && !/\d/.test(line) ? line : most(jobs.filter((p) => who(p) === who({ partner: line }))) || (/\d/.test(line) ? "" : line);
   // (whole-number match: "10 Bank Street" must not hit "110 Bank Street", and "10 Bank St" is it too)
   const street = (letter.billBlock.match(/\d+\s+[A-Za-z .]+/)?.[0] || "").trim().replace(/([a-z])\s+(?:st|street|ave|avenue|rd|road|blvd|boulevard|pl|place|dr|drive|ln|lane)\.?$/i, "$1");
   if (!street) return "";

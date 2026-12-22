@@ -19,7 +19,7 @@ import type { Org } from "@/lib/docs";
 import type { Contract, Profile, Role } from "@/lib/types";
 import { ROLE_LABEL, ROLE_OPTIONS } from "@/lib/roles";
 import { PKG_DEFAULTS, type PkgInfo, loadPkgInfo, savePkgInfo } from "@/lib/packageDocs";
-import { PRICE_BOOK, PRICE_GROUPS, HQS_GROUPS, CUSTOM_GROUP, EMPTY_STORE, DEFAULT_ATTN, blankCustom, bookFrom, keywordsRe, loadPrices, savePrices,
+import { PRICE_BOOK, PRICE_GROUPS, HQS_GROUPS, CUSTOM_GROUP, EMPTY_STORE, DEFAULT_ATTN, attnFrom, blankCustom, bookFrom, keywordsRe, alsoOnSheet, loadPrices, savePrices,
   type PriceItem, type PriceOverride, type PriceStore, type CustomItem } from "@/lib/priceBook";
 import { cleanPhone, prettyPhone } from "@/lib/notify";
 import { langOf, LANG_LABEL, type Lang } from "@/lib/crewText";
@@ -224,6 +224,8 @@ export default function Settings() {
             .map((k) => [k, { ...st.overrides[k], ...mine.overrides[k] }])
         ),
         custom: [...st.custom.filter((c) => !mine.custom.some((m) => m.key === c.key)), ...mine.custom],
+        // (who proposals go to is on the same list: left out here, the next save would wipe it)
+        ...(st.attn || mine.attn ? { attn: { ...attnFrom(st), ...mine.attn } } : {}),
       }));
       setPriceLoaded(ok);
       setPriceLoadErr(!ok);
@@ -277,10 +279,14 @@ export default function Settings() {
   // what they typed in the search box, in any order, one of a thing or many,
   // as one word or two: "door closets" finds the closet doors, "sheetrock"
   // finds Sheet rock, and a few things go by another name on the list
-  const OTHER_NAMES: Record<string, string> = { gfci: "gfi", alarm: "detector", fridge: "refrigerator", drywall: "sheetrock", doorknob: "lever", knob: "lever" };
+  const OTHER_NAMES: Record<string, string> = { gfci: "gfi", alarm: "detector", carbon: "detector", monoxide: "detector", fridge: "refrigerator", drywall: "sheetrock", doorknob: "lever", knob: "lever", bell: "chime", stairwell: "stair", cover: "plate" };
   const finds = (words: string): boolean => {
     const has = words.toLowerCase().replace(/[^a-z0-9]/g, "");
-    return priceFind.toLowerCase().split(/[^a-z0-9]+/).map((w) => (w.length >= 4 ? w.replace(/s$/, "") : w)).every((w) => has.includes(w) || (!!OTHER_NAMES[w] && has.includes(OTHER_NAMES[w])));
+    const typed = priceFind.toLowerCase().replace(/\bdoor\s*bells?\b/g, "chime").replace(/\b(?:outlet|switch|light)\s*covers?\b/g, "plate").split(/[^a-z0-9]+/);
+    return typed.every((w) => {
+      const one = w.replace(/s$/, ""), stem = w.length >= 5 ? w.replace(/(?:ies|ves|es|s)$/, "") : w.length >= 4 ? one : w;
+      return has.includes(stem) || [w, one].some((x) => !!OTHER_NAMES[x] && has.includes(OTHER_NAMES[x]));
+    });
   };
   const isFound = (p: PriceItem): boolean => finds(`${p.description} ${ovOf(p.key).description || ""} ${p.group}`);
   // whose jobs a line is for, and what the partners' own sheet says when the price here is another one
@@ -762,9 +768,10 @@ export default function Settings() {
             <div className="mb-2 text-[12px] text-inksoft">
               These are the lines a PO gets turned into. Upload a PO and whatever it asks for lands on the job and on the
               proposal, priced from here. Plaster brings its primer and paint along with it. Painting is priced per
-              apartment, one coat or two. On a Fairstead or Boulevard PO that says HQS, a wall, a ceiling, a whole room or
-              a window takes its price from the HQS lines, and a wall is one price, not by the square foot. The other
-              HQS lines, such as doors, faucets and detectors, price any Fairstead or Boulevard job.
+              apartment, one coat or two. On a Fairstead or Boulevard PO that says HQS, walls, ceilings, whole rooms, floors,
+              windows, a bedroom or bathroom door and a front door repair take their price from the HQS lines, and a wall
+              is one price, not by the square foot. The other HQS lines, such as closet doors, faucets and detectors, price
+              any Fairstead or Boulevard job.
               {showWords ? " The wording box is what a PO has to say to pick that line: plain words, separated by commas, e.g. \"textured ceiling, stipple\"." : ""}
             </div>
             <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -845,6 +852,9 @@ export default function Settings() {
                           onChange={(e) => setCustom(c.key, { words: e.target.value })} />
                         {c.description.trim() && !keywordsRe(c.words) && (
                           <div className="mt-1 text-[11px] text-work">Needs wording of at least two letters, or a PO can never pick this line.</div>
+                        )}
+                        {c.description.trim() && alsoOnSheet(c.words).length > 0 && (
+                          <div className="mt-1 text-[11px] text-inksoft">{`The Fairstead and Boulevard sheet has "${alsoOnSheet(c.words)[0]}" too. A PO of theirs that asks for it can get both lines, so check for that before invoicing.`}</div>
                         )}
                       </div>
                     ))}

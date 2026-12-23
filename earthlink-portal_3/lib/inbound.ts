@@ -36,6 +36,7 @@ import {
 import { AFTER_HOW, atJob, jobName, langOf } from "@/lib/crewText";
 import { addWorkDays, currentWorkDay, workDaysOf } from "@/lib/workDays";
 import { bookPrice } from "@/lib/priceServer";
+import { shrinkTexted, type Texted } from "@/lib/shrinkServer";
 import { roomsIn } from "@/lib/priceBook";
 import { byTheWall } from "@/lib/partnerSheet";
 import { workLines, paperworkRepair } from "@/lib/paperwork";
@@ -1150,6 +1151,17 @@ const FIX_WORDS = /\b(wrong|equivocad[oa]|right one|correct (?:po|one|job)|shoul
 // a text in: the answer to send back, or nothing. `seen` is filled in for the
 // caller (who it was from, what it carried) once the text is known to be new.
 export async function handleInbound(db: Db, inb: Inbound, seen: Seen): Promise<string | undefined> {
+  const sent: Stored[] = [];
+  const at = Date.now();
+  try { return await takeIn(db, inb, seen, sent); } finally {
+    // its pictures are made small once the answer is out (the call itself ends at 60 seconds).
+    // The rows they are on: this phone's, written just now, and the notice a door's picture was added to
+    const rows = [`and(from_phone.eq.${enc(inb.from)},created_at.gte.${enc(new Date(at - 60_000).toISOString())})`, ...new Set(sent.flatMap((p) => (p.row ? [`id.eq.${p.row}`] : [])))];
+    if (sent.length) waitUntil(shrinkTexted(db, sent, `or=(${rows.join(",")})`, at + 40_000));
+  }
+}
+interface Stored extends Texted { row?: string }
+async function takeIn(db: Db, inb: Inbound, seen: Seen, sent: Stored[]): Promise<string | undefined> {
   const { from, body, sid, photos, other } = inb;
   const now = new Date();
   const today = nyDay(now);
@@ -1491,12 +1503,15 @@ export async function handleInbound(db: Db, inb: Inbound, seen: Seen): Promise<s
   }
 
   // fetch each picture from Twilio and store it in that folder, all at once,
-  // so ten pictures take about as long as one (Twilio waits 15 seconds for the answer)
-  const store = async (dir: string, kind: string): Promise<Photo[]> => (await Promise.all(photos.map(async (m, i): Promise<Photo | null> => {
+  // so ten pictures take about as long as one (Twilio waits 15 seconds for the answer).
+  // `row`: the row they go on, when it was there already
+  const store = async (dir: string, kind: string, row?: string): Promise<Photo[]> => (await Promise.all(photos.map(async (m, i): Promise<Photo | null> => {
     const got = await inb.fetchMedia(m.url);
     if (!got) return null;
     const name = photoName(kind, now, (emp?.name || "").trim().split(/\s+/)[0] || "", sid, i, photos.length, m.ext);
-    return (await db.upload(dir + name, got.bytes, got.type || m.type)) ? { name, path: dir + name } : null;
+    if (!(await db.upload(dir + name, got.bytes, got.type || m.type))) return null;
+    if (!/^video\//i.test(m.type)) sent.push({ name, path: dir + name, bytes: got.bytes, row });
+    return { name, path: dir + name };
   }))).filter((p): p is Photo => !!p);
   // their jobs (two weeks either side of today), and today's
   const jobs = emp ? await jobsOf(db, emp, today) : { rows: [] as MineRow[], mine: [] as JobKey[] };
@@ -1555,7 +1570,7 @@ export async function handleInbound(db: Db, inb: Inbound, seen: Seen): Promise<s
       return holdDoor(put, batchId);
     }
     if (n && t && !(await sentNextDoor(db, emp.id, t, own?.created_at || n.created_at || ""))) {
-      const put = await store(pileDir(t, "noaccess"), "noaccess");
+      const put = await store(pileDir(t, "noaccess"), "noaccess", n.id);
       if (!put.length) return answer(lostLine(photos.length));
       if (await db.attach(t, put, [])) {
         const all = [...(n.photos || []), ...put];

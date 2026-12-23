@@ -29,6 +29,7 @@ import { mediaIn, twiml, validTwilio, type Params } from "@/lib/smsIn";
 import { mediaWords } from "@/lib/media";
 import { photosBackReady, serviceDb } from "@/lib/photoStore";
 import { handleInbound, type Seen } from "@/lib/inbound";
+import { canShrink } from "@/lib/shrinkServer";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -52,7 +53,8 @@ export async function GET() {
     : !env("TWILIO_AUTH_TOKEN") ? "TWILIO_AUTH_TOKEN isn't in Vercel yet (then Redeploy)"
     : first && !first.ok ? "the texted_photos table isn't there yet: paste RUN_ME.sql (section 20) in Supabase"
     : "no text has reached the portal yet: check the webhook in Twilio, then text the company number once";
-  return NextResponse.json({ ready, on, why });
+  // (`small`: the pictures that come in this way can be made small here)
+  return NextResponse.json({ ready, on, why, small: await canShrink() });
 }
 
 export async function POST(req: Request) {

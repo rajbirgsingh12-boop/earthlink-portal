@@ -25,7 +25,10 @@ import { buildPackagePdf, downloadPdf } from "@/lib/packageDocs";
 import PrintShell from "@/components/PrintShell";
 import { downloadSosPdf, blankSosLine, type SosData, type SosLine } from "@/lib/sosForm";
 import { COMPANY } from "@/lib/company";
-import { shrinkImage } from "@/lib/shrinkImage";
+import { placeNames } from "@/lib/placeNames";
+import { bigWords, shrinkAll, shrinkImage } from "@/lib/shrinkImage";
+import { photoLimits } from "@/lib/photoLimitsSaved";
+import { MB } from "@/lib/photoLimits";
 import { useNumBuffer } from "@/lib/numBuffer";
 import { planFolder, isReleaseFileName, parseReleaseFileName, contractKey, type FileMatch } from "@/lib/matchRelease";
 import ActionMenu, { RowActions } from "@/components/ActionMenu";
@@ -686,7 +689,8 @@ export default function Releases() {
     // the storage takes 50 MB a file: a longer video is too big (said before a long upload, not after it)
     const tooBig = (/^video\//i.test(file.type) || isVideoName(file.name)) ? "That video is too big to upload (over 50 MB). Send a shorter one." : "That file is too big to upload (over 50 MB).";
     if (file.size > 50 * 1024 * 1024) return { why: tooBig };
-    const { error } = await sb().storage.from("docs").upload(path, file, { upsert: true });
+    // (a signal that drops is thrown, not answered)
+    const { error } = await sb().storage.from("docs").upload(path, file, { upsert: true }).catch((e: unknown) => ({ error: { message: String(e) } }));
     if (error) {
       console.error(error.message);
       return { why: /bucket/i.test(error.message) ? "File storage isn't set up yet (Settings → System check)."
@@ -698,16 +702,25 @@ export default function Releases() {
 
   // uploads the files, then writes the attachment list ONCE against the freshest
   // row — the old one-at-a-time loop overwrote itself and kept only the last photo
-  const attachFileList = async (r: Release, files: File[]) => {
-    if (files.length === 0) return;
+  // (pictures are made small first: Settings → Pictures; `as`, what they are called on the release)
+  const attachFileList = async (r: Release, picked: File[], as: (f: File, i: number) => File = (f) => f) => {
+    if (picked.length === 0) return;
     setBusy(true);
+    const cap = (await photoLimits()).each * MB;
+    const small = await shrinkAll(picked, cap);
+    const placed = await placeNames(small.map(as), `${r.id}/`, ((rows.find((x) => x.id === r.id) || r).attachments || []).map((a) => a.path));
+    const files = placed.map((x) => x.file);
     const added: { name: string; path: string }[] = [];
     const missed: string[] = [];
+    const went: number[] = [];
     let why = "";
-    for (const file of files) {
-      const up = await uploadAttachment(r, file);
-      if ("why" in up) { missed.push(file.name); if (!why || /too big/.test(up.why)) why = up.why; continue; } // (too big says so over a bad signal)
-      added.push(up);
+    for (const [i, file] of files.entries()) {
+      if ((placed[i].twin || placed[i].there) && added.some((a) => a.path === `${r.id}/${file.name}`)) continue; // (picked twice: once is enough)
+      const up = placed[i].there ? { name: file.name, path: `${r.id}/${file.name}` } : await uploadAttachment(r, file);
+      if ("why" in up) { if (!missed.includes(file.name)) missed.push(file.name); if (!why || /too big/.test(up.why)) why = up.why; continue; } // (too big says so over a bad signal)
+      if (!added.some((a) => a.path === up.path)) added.push(up);
+      went.push(i);
+      if (placed[i].twin && missed.includes(file.name)) missed.splice(missed.indexOf(file.name), 1); // (the same picture got through after all)
     }
     // one file: why it didn't go up; several: which ones, then why
     const missedMsg = !missed.length ? "" : files.length === 1 ? why
@@ -723,14 +736,14 @@ export default function Releases() {
       if (error) {
         // the list didn't take them: the new files come off storage again (one already on the list was only replaced)
         const fresh = added.filter((a) => !existing.some((e) => e.path === a.path)).map((a) => a.path);
-        if (fresh.length) await sb().storage.from("docs").remove(fresh);
+        if (fresh.length) await sb().storage.from("docs").remove(fresh).catch(() => null);
         failed(error, `Couldn't attach the files. Check your signal and try again.${missedMsg ? ` ${missedMsg}` : ""}`);
       } else {
         setRows((prev) => prev.map((x) => (x.id === r.id ? { ...x, attachments: list } : x)));
         setAttachRel((prev) => (prev && prev.id === r.id ? { ...prev, attachments: list } : prev));
         keepRows(r.contract_id || active, (x) => (x.id === r.id ? { ...x, attachments: list } : x));
-        // (one that didn't go up is said: too big, or the signal)
-        flash(missedMsg || (added.length === 1 ? `Attached ${added[0].name}` : `Attached ${added.length} files`));
+        // (one that didn't go up is said: too big, or the signal; and so is a picture still over the limit)
+        flash([missedMsg, bigWords(went.map((i) => picked[i]), went.map((i) => small[i]), cap)].filter(Boolean).join(" ") || (added.length === 1 ? `Attached ${added[0].name}` : `Attached ${added.length} files`));
       }
     }
     setBusy(false);
@@ -767,13 +780,12 @@ export default function Releases() {
   // timestamped job photos straight from the phone camera — shrunk before upload;
   // second-resolution stamp so retakes moments apart never overwrite each other
   const addPhotos = async (r: Release, files: File[]) => {
-    // (a video goes up as it is; pictures are shrunk like camera shots)
-    const shrunk = await Promise.all(files.map((f) => (/^video\//i.test(f.type) ? Promise.resolve(f) : shrinkImage(f))));
     const stamp = new Date().toISOString().slice(0, 19).replace("T", "_").replace(/:/g, "");
-    await attachFileList(r, shrunk.map((f, i) => {
+    // (a video goes up as it is)
+    await attachFileList(r, files, (f, i) => {
       const ext = (f.name.match(/\.\w+$/) || [/^video\//i.test(f.type) ? ".mp4" : ".jpg"])[0];
       return new File([f], `photo_${stamp}${files.length > 1 ? `_${i + 1}` : ""}${ext}`, { type: f.type });
-    }));
+    });
   };
 
 

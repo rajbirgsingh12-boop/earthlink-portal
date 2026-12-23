@@ -44,7 +44,7 @@ export function Toast({ msg, progress, action, onDismiss }: {
   return (
     <div role="status" aria-live="polite" className="toast" onClick={() => { setHidden(true); onDismiss?.(); }}>
       {text}
-      {action && (
+      {action && !progress && (
         <button type="button" className="btn-link ml-3 text-paper decoration-paper" onClick={(e) => { e.stopPropagation(); action.onClick(); }}>{action.label}</button>
       )}
     </div>

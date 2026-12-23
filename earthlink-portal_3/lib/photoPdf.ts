@@ -76,7 +76,8 @@ export async function buildPhotoPdf(j: PhotoJob, photos: PhotoIn[], logo?: Uint8
   const embedded: { name: string; label: string; kind: PhotoKind; img: Awaited<ReturnType<typeof doc.embedJpg>> }[] = [];
   for (const [i, p] of sorted.entries()) {
     try {
-      const isPng = /^image\/png$/i.test(p.type || "") || /\.png$/i.test(p.name) || (p.bytes[0] === 0x89 && p.bytes[1] === 0x50);
+      // (by its first bytes: a screenshot redrawn on the way here is a JPEG that is still called .png)
+      const isPng = p.bytes[0] === 0x89 && p.bytes[1] === 0x50;
       const img = isPng ? await doc.embedPng(p.bytes) : await doc.embedJpg(p.bytes);
       embedded.push({ name: p.name, label: nameOf(i, p.name), kind: photoKindOf(p.name), img });
     } catch { skipped.push(p.name); skippedNames.push(nameOf(i, p.name)); }

@@ -9,6 +9,7 @@ import { shrinkImage } from "@/lib/shrinkImage";
 import { annotate } from "@/lib/photoMark";
 import { scrollTo } from "@/lib/motion";
 import { CONF_LABEL, DEFAULT_HINTS, MAX_PHOTOS, firstSfLine, lineHasNumber, measureNote, measurePhotos, roundSf, sfLines, typedNote, type MeasureHints, type MeasureResult, type PhotoMarks, type SfLine } from "@/lib/measure";
+import { byTheWall } from "@/lib/partnerSheet";
 
 // "Sq ft from photos" on a PACT job: pick the photos of the wall or ceiling
 // (or take them right here — they go on the job as before-photos), mark a
@@ -48,6 +49,7 @@ export default function MeasurePanel({ job, onAttach, onApply, onClose, flash }:
   const [manual, setManual] = useState("");                          // square feet typed straight in, no photo
   const [ownTotal, setOwnTotal] = useState("");                      // the owner's own total over the measured rows — beats everything
   const lines = sfLines(job.items);
+  const flat = byTheWall(job.items); // HQS walls at a flat price: no Plaster line goes beside them
   const [lineIdx, setLineIdx] = useState<number | null>(firstSfLine(job.items));
   const input = useRef<HTMLInputElement>(null);
   const blockedNote = useRef<HTMLDivElement>(null);
@@ -174,7 +176,7 @@ export default function MeasurePanel({ job, onAttach, onApply, onClose, flash }:
       <button type="button" role="radio" aria-checked={lineIdx === null} onClick={() => setLineIdx(null)}
         className={`row-btn flex items-center gap-2 px-2 text-[13px] ${lines.length ? "border-t border-rulesoft" : ""} ${lineIdx === null ? "bg-work/10" : ""}`}>
         <span className={`grid h-5 w-5 shrink-0 place-items-center rounded-full border-[1.5px] border-ink text-[11px] ${lineIdx === null ? "bg-ink text-white" : ""}`}>{lineIdx === null ? "✓" : ""}</span>
-        <span>+ A new Plaster line</span>
+        <span>{flat ? "Just note it on the job (an HQS wall is one flat price)" : "+ A new Plaster line"}</span>
       </button>
     </div>
   );

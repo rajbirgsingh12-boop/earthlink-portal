@@ -8,7 +8,7 @@
 // from it and kept on the job (lib/workOrderAuto); our own letters don't.
 import { sb } from "./supabase";
 import { prettyDate } from "./docs";
-import { findDupe, DUPE_COLS } from "./po";
+import { findDupe, borrowPartner, DUPE_COLS, type BilledJob } from "./po";
 import { parsePactPoText, type PactPoFields, type PoItem } from "./parsePactPo";
 import { linesFromPoRead, type JobLine, type PriceItem } from "./priceBook";
 import type { WoJob, WoMade } from "./workOrderAuto";
@@ -175,14 +175,8 @@ export async function intakePoFile(file: File, priceBook: () => Promise<PriceIte
   // one of our own letters names the person, not the partner company —
   // borrow the partner from an earlier job billed to the same office
   if (fields && !fields.partner && fields.billBlock) {
-    const street = fields.billBlock.match(/\d+\s+[A-Za-z .]+/)?.[0] || "";
-    if (street) {
-      const { data: prior } = await sb().from("pact_jobs").select("partner,bill_to").not("partner", "eq", "").limit(200);
-      // whole-number match — "10 Bank Street" must not hit "110 Bank Street"
-      const re = new RegExp(`(^|[^0-9])${street.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i");
-      const hit = ((prior || []) as { partner: string; bill_to?: string }[]).find((p) => re.test(p.bill_to || ""));
-      if (hit) fields.partner = hit.partner;
-    }
+    const { data: prior } = await sb().from("pact_jobs").select("partner,bill_to,address").not("partner", "eq", "").limit(5000);
+    fields.partner = borrowPartner(fields, (prior || []) as BilledJob[]);
   }
   // whichever read won, a proposal letter's own tax rate travels with it —
   // the server path returns taxPct too, and dropping it here billed 8.875%

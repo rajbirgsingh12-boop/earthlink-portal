@@ -353,8 +353,10 @@ export function parsePactPoText(raw: string, structured?: PoLine[]): PactPoField
     // Boulevard floats the scope a blank line or two BELOW the Description
     // field ("Description: Court Ordered Repairs" … "bathroom and bedroom
     // scrape plaster paint") — the gap allows for that, and the extra stops
-    // keep the access date and anything dated out of the work's words.
-    for (let j = di + 1, took = 0; j < tableAt && took < 8 && descParts.join(" ").length < 600; j++) {
+    // keep the access date and anything dated out of the work's words. (A
+    // pre-HQS list room by room runs past a dozen short lines, and the line
+    // it is cut at is work nobody bills.)
+    for (let j = di + 1, took = 0; j < tableAt && took < 20 && descParts.join(" ").length < 600; j++) {
       const N = src[j];
       if (N.page !== L.page || lastY - N.y > 2.8 * pitch) break;
       if (SITE_LABEL.test(N.text) || BILL_LABEL.test(N.text) || STOP_LABEL.test(N.text)

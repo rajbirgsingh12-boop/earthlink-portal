@@ -19,8 +19,8 @@ import type { Org } from "@/lib/docs";
 import type { Contract, Profile, Role } from "@/lib/types";
 import { ROLE_LABEL, ROLE_OPTIONS } from "@/lib/roles";
 import { PKG_DEFAULTS, type PkgInfo, loadPkgInfo, savePkgInfo } from "@/lib/packageDocs";
-import { PRICE_BOOK, PRICE_GROUPS, CUSTOM_GROUP, EMPTY_STORE, DEFAULT_ATTN, blankCustom, bookFrom, keywordsRe, loadPrices, savePrices,
-  type PriceOverride, type PriceStore, type CustomItem } from "@/lib/priceBook";
+import { PRICE_BOOK, PRICE_GROUPS, HQS_GROUPS, CUSTOM_GROUP, EMPTY_STORE, DEFAULT_ATTN, attnFrom, blankCustom, bookFrom, keywordsRe, alsoOnSheet, loadPrices, savePrices,
+  type PriceItem, type PriceOverride, type PriceStore, type CustomItem } from "@/lib/priceBook";
 import { cleanPhone, prettyPhone } from "@/lib/notify";
 import { langOf, LANG_LABEL, type Lang } from "@/lib/crewText";
 import LangToggle from "@/components/LangToggle";
@@ -208,6 +208,8 @@ export default function Settings() {
   const [priceTouched, setPriceTouched] = useState(false);
   const [priceLoadErr, setPriceLoadErr] = useState(false);
   const [showWords, setShowWords] = useState(false);
+  const [priceFind, setPriceFind] = useState("");
+  const [hqsOpen, setHqsOpen] = useState<Set<string>>(new Set());   // the HQS rooms opened by hand
   const readList = () => {
     setPriceLoadErr(false);
     loadPrices().then(({ store: st, ok }) => {
@@ -222,6 +224,8 @@ export default function Settings() {
             .map((k) => [k, { ...st.overrides[k], ...mine.overrides[k] }])
         ),
         custom: [...st.custom.filter((c) => !mine.custom.some((m) => m.key === c.key)), ...mine.custom],
+        // (who proposals go to is on the same list: left out here, the next save would wipe it)
+        ...(st.attn || mine.attn ? { attn: { ...attnFrom(st), ...mine.attn } } : {}),
       }));
       setPriceLoaded(ok);
       setPriceLoadErr(!ok);
@@ -272,6 +276,30 @@ export default function Settings() {
     return () => window.removeEventListener("beforeunload", warn);
   }, [priceTouched]);
 
+  // what they typed in the search box, in any order, one of a thing or many,
+  // as one word or two: "door closets" finds the closet doors, "sheetrock"
+  // finds Sheet rock, and a few things go by another name on the list
+  const OTHER_NAMES: Record<string, string> = { gfci: "gfi", alarm: "detector", carbon: "detector", monoxide: "detector", fridge: "refrigerator", drywall: "sheetrock", doorknob: "lever", knob: "lever", bell: "chime", stairwell: "stair", cover: "plate" };
+  const finds = (words: string): boolean => {
+    const has = words.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const typed = priceFind.toLowerCase().replace(/\bdoor\s*bells?\b/g, "chime").replace(/\b(?:outlet|switch|light)\s*covers?\b/g, "plate").split(/[^a-z0-9]+/);
+    return typed.every((w) => {
+      const one = w.replace(/s$/, ""), stem = w.length >= 5 ? w.replace(/(?:ies|ves|es|s)$/, "") : w.length >= 4 ? one : w;
+      return has.includes(stem) || [w, one].some((x) => !!OTHER_NAMES[x] && has.includes(OTHER_NAMES[x]));
+    });
+  };
+  const isFound = (p: PriceItem): boolean => finds(`${p.description} ${ovOf(p.key).description || ""} ${p.group}`);
+  // whose jobs a line is for, and what the partners' own sheet says when the price here is another one
+  const isHqsGroup = (g: string) => (HQS_GROUPS as readonly string[]).includes(g);
+  const noteFor = (p: PriceItem): string => {
+    const mine = typedNum(`${p.key}:price`, ovOf(p.key).price), money = (v: number) => `$${v.toLocaleString("en-US")}`;
+    return [
+      p.when === "building" ? "Fairstead and Boulevard, work in the building and not in an apartment." : p.sheet && !isHqsGroup(p.group) ? "Fairstead and Boulevard only." : "",
+      mine === undefined && p.others !== undefined ? `Fairstead and Boulevard. Everybody else stays at ${money(p.others)}, unless you type a price here: then it is the price for all of them.` : "",
+      mine !== undefined && mine !== p.price ? `Their sheet says ${money(p.price)}. Clear the box to use it.` : "",
+    ].filter(Boolean).join(" ");
+  };
+
   const savePriceList = async () => {
     if (!priceLoaded) { flash("Still reading the saved line items. Try again in a second"); return; }
     setPriceSaving(true);
@@ -282,7 +310,8 @@ export default function Settings() {
       const d: PriceOverride = {};
       const price = typedNum(`${base.key}:price`, o.price);
       const price2 = typedNum(`${base.key}:price2`, o.price2);
-      if (price !== undefined && price !== base.price) d.price = price;
+      // (a line with two prices: one typed here is everybody's, so it is kept even when it matches one of them)
+      if (price !== undefined && (price !== base.price || base.others !== undefined)) d.price = price;
       if (base.price2 !== undefined && price2 !== undefined && price2 !== base.price2) d.price2 = price2;
       if (o.description?.trim() && o.description.trim() !== base.description) d.description = o.description.trim();
       if (o.unit?.trim() && o.unit.trim() !== base.unit) d.unit = o.unit.trim();
@@ -734,23 +763,32 @@ export default function Settings() {
       {me && me.role === "admin" && (
         <Disclosure label="Line items & prices" sublabel="what a PO turns into" className="mt-4" open={priceOpen} onToggle={() => setPriceOpen(!priceOpen)}>
           <div className="card card-pad">
+            {/* locked while a save is on its way: what is typed during it would be wiped when it lands */}
+            <fieldset className="contents" disabled={priceSaving}>
             <div className="mb-2 text-[12px] text-inksoft">
-              These are the lines a PO gets turned into: the prices quoted to Fairstead and Boulevard, plus anything you
-              add of your own. Upload a PO and whatever it asks for lands on the job and on the proposal, priced from
-              here. Plaster brings its primer and paint along with it. Painting is priced per apartment, one coat or two.
+              These are the lines a PO gets turned into. Upload a PO and whatever it asks for lands on the job and on the
+              proposal, priced from here. Plaster brings its primer and paint along with it. Painting is priced per
+              apartment, one coat or two. On a Fairstead or Boulevard PO that says HQS, walls, ceilings, whole rooms, floors,
+              windows, a bedroom or bathroom door and a front door repair take their price from the HQS lines, and a wall
+              is one price, not by the square foot. The other HQS lines, such as closet doors, faucets and detectors, price
+              any Fairstead or Boulevard job.
               {showWords ? " The wording box is what a PO has to say to pick that line: plain words, separated by commas, e.g. \"textured ceiling, stipple\"." : ""}
             </div>
-            <div className="mb-3">
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <input className="field min-w-0 flex-1 md:max-w-xs" type="search" placeholder="Find a line" aria-label="Find a line item"
+                value={priceFind} onChange={(e) => setPriceFind(e.target.value)} />
               <button type="button" className="btn btn-ghost btn-sm" aria-expanded={showWords} onClick={() => setShowWords(!showWords)}>
                 {showWords ? "Hide PO wording" : "Show PO wording"}
               </button>
             </div>
-            {[...PRICE_GROUPS, CUSTOM_GROUP].map((g) => {
-              const rows = g === CUSTOM_GROUP ? [] : PRICE_BOOK.filter((p) => p.group === g);
+            {!!priceFind.trim() && !PRICE_BOOK.some(isFound) && !store.custom.some((c) => finds(`${c.description} ${c.words}`)) && <div className="empty anim-fade mb-3">No line here says that. Add your own at the bottom.</div>}
+            {[...PRICE_GROUPS, ...HQS_GROUPS, CUSTOM_GROUP].map((g) => {
+              const all = g === CUSTOM_GROUP ? [] : PRICE_BOOK.filter((p) => p.group === g);
+              const rows = all.filter(isFound);
               if (g !== CUSTOM_GROUP && rows.length === 0) return null;
-              return (
-                <div key={g} className="mb-3">
-                  <div className="section-label mb-1">{g}</div>
+              // the HQS sheet is long: a room opens when it is tapped, or when what they are looking for is in it
+              const flip = () => setHqsOpen((prev) => { const next = new Set(prev); if (!next.delete(g)) next.add(g); return next; });
+              const lines = (
                   <div className="card divide-y divide-rulesoft">
                     {rows.map((p) => {
                       const o = ovOf(p.key);
@@ -782,6 +820,7 @@ export default function Settings() {
                               className={`col-start-3 row-start-1 min-h-[44px] whitespace-nowrap rounded-sm text-[11px] font-semibold uppercase tracking-wide transition-colors active:bg-paper md:col-start-auto md:row-start-auto ${off ? "text-work" : "text-inksoft"}`}
                               onClick={() => setOv(p.key, { off: !off })}>{off ? "Not used" : "In use"}</button>
                           </div>
+                          {noteFor(p) && <div className="mt-1 text-[11px] text-inksoft">{noteFor(p)}</div>}
                           {showWords && (
                             <input className="field mt-1.5 px-2 text-[12px] anim-open" value={o.extra || ""} aria-label={`Other PO wording for ${p.description}`}
                               placeholder="Other words a PO might use"
@@ -814,12 +853,21 @@ export default function Settings() {
                         {c.description.trim() && !keywordsRe(c.words) && (
                           <div className="mt-1 text-[11px] text-work">Needs wording of at least two letters, or a PO can never pick this line.</div>
                         )}
+                        {c.description.trim() && alsoOnSheet(c.words).length > 0 && (
+                          <div className="mt-1 text-[11px] text-inksoft">{`The Fairstead and Boulevard sheet has "${alsoOnSheet(c.words)[0]}" too. A PO of theirs that asks for it can get both lines, so check for that before invoicing.`}</div>
+                        )}
                       </div>
                     ))}
                     {g === CUSTOM_GROUP && (priceLoaded || priceLoadErr) && store.custom.length === 0 && (
                       <div className="p-3"><div className="empty anim-fade">Nothing of your own yet. Tap + Add line item for work the partners&apos; sheet doesn&apos;t cover.</div></div>
                     )}
                   </div>
+              );
+              if (isHqsGroup(g)) return <Disclosure key={g} label={g} count={rows.length} open={!!priceFind.trim() || hqsOpen.has(g)} onToggle={flip}><div className="mb-3">{lines}</div></Disclosure>;
+              return (
+                <div key={g} className="mb-3">
+                  <div className="section-label mb-1">{g}</div>
+                  {lines}
                   {g === CUSTOM_GROUP && (
                     <button type="button" className="btn btn-ghost mt-2 min-h-[44px]" onClick={addCustom}>+ Add line item</button>
                   )}
@@ -848,6 +896,7 @@ export default function Settings() {
               <button type="button" className="btn btn-ghost" disabled={!priceLoaded} onClick={() => { setStore(EMPTY_STORE); setPriceText({}); setPriceTouched(true); flash("Back to the sheet as it came. Save to keep it"); }}>Reset to the sheet</button>
               <span className="text-[12px] text-inksoft">Changes save from the bar below once you touch something.</span>
             </div>
+            </fieldset>
           </div>
         </Disclosure>
       )}

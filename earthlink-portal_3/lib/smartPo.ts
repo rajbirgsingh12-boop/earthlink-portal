@@ -6,6 +6,7 @@
 import { z } from "zod";
 import { isoDate, type PactPoFields } from "./parsePactPo";
 import { splitPaperwork, taxRateOf, addsUp, fitsTotal } from "./paperwork";
+import { HQS_SAID } from "./partnerSheet";
 
 export const PoSchema = z.object({
   po_number: z.string().describe("The purchase order number exactly as printed, digits and dashes only, no 'PO' prefix. Empty if none."),
@@ -37,6 +38,7 @@ export const SMART_PO_SYSTEM = `You read purchase orders (POs) that property-man
 - A Unit code like "0884-03A" means building 884, apartment 3A. When the address block names two apartments, the Unit code decides — and say so in warnings.
 - "Access date" / "Scheduled" is the day the work is set for. "Date Required" and "Date Ordered" are not. The access date is a date, never a work row.
 - The description is the "Description:" field plus its continuation lines, plus the work-row wording (which often repeats it, wrapped onto several lines) — joined into one plain sentence, without labels, dates, form headings or HPD ticket boilerplate stripped only if it is a label.
+- When the PO calls the job HQS, pre-HQS, HSQ or NSPIRE (an inspection failure), that word stays at the start of the description: the price list goes by it.
 - Money: read the rows and the total as printed. A PO priced at $1.00 (rows and total) is a placeholder — report 1 and do not invent prices. A "NOT APPROVED" stamp is normal for these partners; just report it.
 - Sales tax, subtotal, total and balance lines are never rows, even when the PO prints them inside its table: Earth Link's invoice adds the sales tax itself, under the total.
 - Never guess a field that is not on the page: leave it empty.`;
@@ -100,7 +102,7 @@ export function mergeSmart(rules: PactPoFields & { taxPct?: number }, s: SmartPo
     address: pick(s.service_address, rules.address),
     punit: pick(s.apartment, rules.punit),
     contact: pick(s.contact, rules.contact),
-    desc: pick(s.description, rules.desc),
+    desc: ((d: string) => (HQS_SAID.test(`${rules.desc} ${rules.scope}`) && !HQS_SAID.test(d) ? `HQS: ${d}` : d))(pick(s.description, rules.desc)),
     rows, amount,
     rowsAddUp: rows.length === 0 || amount <= 1 || addsUp(rowSum, taxRows, amount, taxPct),
     readable: true,

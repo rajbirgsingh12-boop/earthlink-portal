@@ -22,6 +22,7 @@
 import { AFTER_HOW, atJob, jobName, langOf, longDay, ofJob, theJob } from "./crewText";
 import { asCount, isMediaName, mediaWords, type MediaCount } from "./media";
 import { isSfLine, roundSf, type SfLine } from "./measure";
+import { PARTNER_SHEET } from "./partnerSheet";
 import { normUnit } from "./priceBook";
 
 export type Stage = "before" | "after" | "done";
@@ -191,9 +192,10 @@ const KEY_WORDS: Record<string, string[]> = {
 // plain words that carry no meaning of their own in a measurement text
 const FILLER = new Set(["the", "a", "an", "of", "for", "is", "are", "was", "about", "approx", "approximately", "around", "total", "totals", "all", "in", "on", "at", "to", "it", "its", "ok", "okay", "measurements", "measurement", "measure", "measured", "medidas", "medida", "mide", "son", "es", "de", "del", "la", "el", "los", "las", "en", "por", "para", "un", "una", "unos", "unas", "y", "and", "sq", "ft", "feet", "foot", "sf", "sqft", "square", "pies", "cuadrados", "cuadrado", "lf", "linear", "lin", "p2", "ft2", "area", "areas", "job", "po", "here", "aqui", "whole", "entire", "throughout", "apartment", "apt", "room", "rooms", "cuarto", "cuartos", "wall", "walls", "pared", "paredes", "ceiling", "ceilings", "techo", "techos", "bedroom", "bedrooms", "bathroom", "bathrooms", "bath", "kitchen", "living", "livingroom", "hallway", "hall", "closet", "foyer", "recamara", "recamaras", "dormitorio", "bano", "banos", "cocina", "sala", "pasillo", "with", "con", "sin", "no", "yes", "si", "thanks", "gracias", "please", "porfavor", "favor"]);
 const STOP = new Set([...FILLER, "existing", "new", "repairs", "repair", "throughout", "damaged", "areas", "area", "and", "or", "per", "each", "with", "small", "large", "removal", "remove", "install", "replace", "work", "labor", "material", "materials"]);
+// ("Bedroom floor tiles: cracked, damaged, loose" is its floor tiles, and a name never ends on "and")
 const shortName = (d: string): string => {
-  const words = (d || "").replace(/\(.*?\)/g, " ").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
-  const name = words.slice(0, 3).join(" ");
+  const words = (d || "").replace(/\(.*?\)/g, " ").replace(/^\s*[:,;]+/, "").split(/[:,;]/)[0].replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
+  const name = words.slice(0, 3).join(" ").replace(/\s+(?:and|or|of|the|for|with)$/i, "");
   return name.length > 40 ? name.slice(0, 40).trimEnd() : name;
 };
 const NAME_BY_KEY: Record<string, string> = { plaster: "Plaster", wall_repair: "Scrape and plaster", popcorn: "Popcorn ceiling", sheetrock: "Sheetrock", paint_sf: "Paint", primer: "Primer" };
@@ -201,6 +203,9 @@ const NAME_BY_KEY: Record<string, string> = { plaster: "Plaster", wall_repair: "
 const isRoom = (it: SfLine) => normUnit(it.unit || "") === "ROOM" || it.key === "paint_sf" || it.key === "primer";
 const ownWords = (d: string): string[] =>
   [...new Set(norm(d).replace(/\(.*?\)/g, " ").replace(/[^a-z0-9 ]/g, " ").split(" ").filter((w) => w.length >= 4 && !STOP.has(w)))];
+// ("Bathroom ceiling: bubbling, chipping, cracking…" is the list's name for that line: only what is before the colon says which
+// one it is. In "Kitchen: replace broken floor tiles" the words are the PO's, and all of them count)
+const itsWords = (it: SfLine): string => { const name = PARTNER_SHEET.find((p) => p.key === it.key)?.description.split(":"); return name && name.length > 1 && it.description.startsWith(`${name[0]}:`) ? name[0] : it.description; };
 export function measureLines(items: SfLine[]): MeasureLine[] {
   return items.map((it, index) => {
     const sf = isSfLine(it);
@@ -212,7 +217,7 @@ export function measureLines(items: SfLine[]): MeasureLine[] {
       index, key, unit: (sf ? "SF" : room ? "ROOM" : "LF") as LineUnit, qty,
       has: qty > 1,   // the list's own lines start at 1 — that is the blank
       name: NAME_BY_KEY[key] || shortName(it.description),
-      words: [...(KEY_WORDS[key] || []), ...ownWords(it.description)],
+      words: [...(KEY_WORDS[key] || []), ...ownWords(itsWords(it))],
     };
   }).filter((l): l is MeasureLine => !!l);
 }
@@ -229,7 +234,10 @@ export type Parsed =
   | { kind: "none" }
   | { kind: "ok"; hits: MeasureHit[] }
   | { kind: "ask"; why: "which" | "unknown" | "noline" | "unit" | "big" | "kind"; word?: string; qty?: number; line?: string; was?: number; rooms?: boolean; want?: LineUnit };
-export interface ParseOptions { ignore?: string[] }   // numbers that are job numbers to this worker — never square feet
+export interface ParseOptions {
+  ignore?: string[];   // numbers that are job numbers to this worker — never square feet
+  flat?: boolean;      // the job's walls are billed at a flat price each (HQS): no Plaster line goes beside them, the office gets the words
+}
 const SQ_UNIT = String.raw`sqft|sq\s*ft|sq\s*feet|sf|square\s*(?:ft|feet|foot)|ft2|pies\s*cuadrados|pies2|p2`;
 const LF_UNIT = String.raw`lf|lin\s*ft|linear\s*(?:ft|feet|foot)|pies\s*lineales`;
 const M2_UNIT = String.raw`m2|sqm|sq\s*m|square\s*met(?:er|re)s?|metros\s*cuadrados|mts2`;
@@ -359,6 +367,7 @@ export function parseMeasures(body: string, lines: MeasureLine[], expecting: boo
       // "plaster 120 140": two numbers for one line in one breath — which?
       if (c.nums.length > 1) return { kind: "ask", why: "which", qty: c.nums[0].qty, line: found[0]?.name || "Plaster" };
       if (found[0]) { const bad = wrongKind(found[0], c.nums[0]); if (bad) return bad; }
+      if (newPlaster && opts.flat) return { kind: "ask", why: "noline", qty: c.nums[0].qty };
       if (newPlaster && c.nums[0].rooms) return { kind: "ask", why: "kind", line: "Plaster", want: "SF", qty: c.nums[0].qty, rooms: true };
       add(newPlaster ? -1 : found[0].index, found[0] || null, c.nums[0]);
       continue;
@@ -389,6 +398,9 @@ export function parseMeasures(body: string, lines: MeasureLine[], expecting: boo
     if (!withUnit && (!expecting || !onlyNumbers)) return sums.size ? finish(sums, lines) : { kind: "none" };
     // a number beside a named line's number ("plaster 120 sf, 300 total"): which line is the loose one for?
     if (sums.size) return { kind: "ask", why: "which", qty: nums[0].qty };
+    // "ceiling 120 sf" on an HQS job: that ceiling is one price, so the feet are
+    // never put on the floor tiles just because they are the only line by the foot
+    if (opts.flat && withUnit) return { kind: "ask", why: "noline", qty: nums[0].qty };
     if (lines.length === 0) return { kind: "ask", why: "noline", qty: nums[0].qty };
     const blank = lines.filter((l) => !l.has);
     const target = blank.length === 1 ? blank[0] : lines.length === 1 ? lines[0] : null;

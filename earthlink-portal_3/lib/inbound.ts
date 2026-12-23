@@ -37,6 +37,7 @@ import { AFTER_HOW, atJob, jobName, langOf } from "@/lib/crewText";
 import { addWorkDays, currentWorkDay, workDaysOf } from "@/lib/workDays";
 import { bookPrice } from "@/lib/priceServer";
 import { roomsIn } from "@/lib/priceBook";
+import { byTheWall } from "@/lib/partnerSheet";
 import { workLines, paperworkRepair } from "@/lib/paperwork";
 import type { SfLine } from "@/lib/measure";
 
@@ -693,7 +694,7 @@ async function measureIn(db: Db, o: { emp: Emp; body: string; from: string; sid:
   const job = await threadJob(db, pick.id);
   if (!job) return null;
   const lines = measureLines(itemsOf(job));
-  const parsed = parseMeasures(o.body, lines, false, { ignore });
+  const parsed = parseMeasures(o.body, lines, false, { ignore, flat: byTheWall(itemsOf(job)) });
   if (parsed.kind === "none") return null;
   if (billed(job)) return invoicedText(jobName(pick, lang), lang);
   if (parsed.kind === "ask") {
@@ -1901,7 +1902,7 @@ export async function handleInbound(db: Db, inb: Inbound, seen: Seen): Promise<s
       // is how many pictures, never square feet. Words about square feet the
       // portal can't read go to the office; the crew is never asked.
       const lines = measureLines(itemsOf(thread));
-      const parsed = emp ? parseMeasures(body, lines, false, { ignore }) : { kind: "none" as const };
+      const parsed = emp ? parseMeasures(body, lines, false, { ignore, flat: byTheWall(itemsOf(thread)) }) : { kind: "none" as const };
       const measured = parsed.kind === "ok" && !billed(thread) ? await measureOnJob(db, thread, parsed.hits, { emp: emp!, body, from, sid: "", now }) : null;
       if (parsed.kind === "ask" && emp) await putRow(db, { employee_id: emp.id, from_phone: from, body, status: "reply", how: "measure", photos: [], pact_job_id: thread.id });
       const asked = parsed.kind === "ok" && billed(thread) ? invoicedText(name, lang) : "";

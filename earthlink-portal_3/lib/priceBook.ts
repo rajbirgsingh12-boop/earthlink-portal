@@ -12,7 +12,7 @@
 // lib/partnerSheet.ts. bookFor() hands each job the list that is its own.
 import { sb } from "./supabase";
 import { splitPaperwork, isTaxLine } from "./paperwork";
-import { unbracketed, PARTNER_SHEET, OTHER_WORK, DOOR_FIX, HAS_A_PART, NEW_DOOR, ON_THE, readPartnerSheet, onlyTrades, onPartnerSheet, kindOfJob, isFlat, isInsideDoor, isHqsHeading, asRead, askedFor, noPaint, noPaintedDoor, sameDoor, ITS_OWN_ITEM, noCabinetDoor, cabinetOnly, partsApart, sameWork, asksForWork, onlyNames, saysNoMore, onlyAPart, noRoomSaid, roomTalk, kinOf, TWO_DOOR, type JobAbout, type SheetRead } from "./partnerSheet";
+import { unbracketed, PARTNER_SHEET, OTHER_WORK, DOOR_FIX, HAS_A_PART, NEW_DOOR, ON_THE, readPartnerSheet, onlyTrades, onPartnerSheet, kindOfJob, isFlat, isInsideDoor, isHqsHeading, asRead, askedFor, noPaint, noPaintedDoor, sameDoor, asSentences, jobsIn, ITS_OWN_ITEM, noCabinetDoor, cabinetOnly, partsApart, sameWork, asksForWork, onlyNames, saysNoMore, onlyAPart, noRoomSaid, roomTalk, kinOf, TWO_DOOR, type JobAbout, type SheetRead } from "./partnerSheet";
 export { HQS_GROUPS } from "./partnerSheet";
 
 export interface PriceItem {
@@ -356,7 +356,7 @@ export const roomsIn = (text: string, now = false): number => {
 const roomsToDo = (texts: string[], book: PriceItem[]): number => {
   const all = texts.join(". ");
   if (!book.some((p) => p.sheet)) return roomsIn(all, true);
-  return n([...flatten(all).matchAll(ROOMS)][0]?.[1] || "") || Math.max(...readPartnerSheet(texts, book).wet) || roomsIn(all);
+  return n([...flatten(all).matchAll(ROOMS)][0]?.[1] || "") || Math.max(...readPartnerSheet(texts.map(asSentences), book).wet) || roomsIn(all);
 };
 // a count right before the work, with room for one adjective
 const COUNT_BEFORE = /(?:^|[^\d])(\d{1,2})\s+(?:(?!(?:sf|sq|sqft|ft|feet|foot|hours?|hrs?|coats?|rooms|\w+rooms|bdrms|baths|kitchens|walls?|ceilings?|replac(?!ement)\w*|repair\w*|install\w*|provid\w*|paint\w*|plaster\w*|scrap\w*|clean\w*)\b)[A-Za-z.'-]+\s+){0,3}$/i;
@@ -438,15 +438,20 @@ const onlyFixing = (clause: string, next: string): boolean => !AND_REPLACE.test(
 const ITS_HARDWARE = /\b(?:mortise|locks?|locksets?|levers?|handles?|knobs?|closers?|hinges?|strikes?|strikers?|peep\s*holes?|viewers?|chains?|cylinders?|saddles?|sweeps?)\b/i;
 const A_FRONT_DOOR = /\b(?:front|entrance|entry|apartment|apt|main|unit)\s+(?:(?:entrance|entry|metal|steel)\s+)*doors?\b/i;
 // ("Repair front door", "HQS repair: front door" say what it needs. "HQS repairs: door" is a heading with a door under it)
-const REPAIR_IT = /(?:^\W*(?:please\s+)?repair\s+(?:(?:the|a|front|entrance|entry|apartment|apt|main|unit|building|lobby|basement|exit|fire|metal|steel)\s+)*|\brepairs?\b[^a-z]+(?:the\s+)?(?:front|entrance|entry|apartment|apt)\s+(?:(?:entrance|entry|metal|steel)\s+)*)doors?\b/i;
-const doorOnlyFixed = (texts: string[]): boolean => {
+const REPAIR_IT = /(?:^\W*(?:please\s+)?repair\s+(?:(?:the|a|front|entrance|entry|apartment|apt|main|unit|building|lobby|basement|exit|fire|metal|steel)\s+)*|\brepairs?\b[^a-z]+(?:the\s+)?(?:front|entrance|entry|apartment|apt)\s+(?:(?:entrance|entry|metal|steel)\s+)*)doors?\b|^\W*(?:(?:the|a|front|entrance|entry|apartment|apt|main|unit|metal|steel)\s+)*doors?\s+repairs?\W*$/i;
+// …and an order to repair it is what is wanted, however broken it is ("Front door damaged" over the row "Door repair"). One that is gone can't be repaired
+const REPAIR_ORDER = /^\W*(?:please\s+)?(?:repair|fix)\w*\s+(?:(?:the|a|broken|damaged|cracked|front|entrance|entry|apartment|apt|main|unit|metal|steel)\s+)*doors?\b|\bdoors?\b[^.;]*\bneeds?\s+(?:to\s+be\s+)?(?:repair|fix)|^\W*(?:(?:the|a|front|entrance|entry|apartment|apt|main|unit|metal|steel)\s+)*doors?\s+repairs?\W*$/i;
+const A_NEW_DOOR = /\b(?:replac|install|new\b|missing|provid|suppl|chang|swap)/i;
+const doorOnlyFixed = (texts: string[]): "" | "fixed" | "repair" => {
   // (each row a sentence of its own: the "Bathroom faucet leaking" under "Front door" says nothing about that door)
-  const said = texts.flatMap((t) => (t || "").split("\n")).flatMap((t) => splitAt(flatten(t), SENTENCE).map((c) => c.s)).filter((s) => (/\bdoors?\b/i.test(s) || ITS_HARDWARE.test(s)) && (!DOOR_ALONE.test(s) || REPAIR_IT.test(s) || NEW_DOOR.test(s)));
+  const said = texts.flatMap((t) => (t || "").split("\n")).flatMap((t) => splitAt(flatten(t), SENTENCE).flatMap((c) => jobsIn(c.s.toLowerCase()))).filter((s) => (/\bdoors?\b/i.test(s) || ITS_HARDWARE.test(s)) && (!DOOR_ALONE.test(s) || REPAIR_IT.test(s) || NEW_DOOR.test(s)));
   // (a line of the PO that wraps: "Front door sticks, replace" and "front door" on the next)
-  if (texts.some((t) => NEW_DOOR.test(flatten(t || "")))) return false;
+  if (texts.some((t) => NEW_DOOR.test(flatten(t || "")))) return "";
   // ("Replace bathroom door" beside "Front door sticks" says nothing about the front one)
   const its = said.some((s) => A_FRONT_DOOR.test(s)) ? said.filter((s) => !allInside(s)) : said;
-  return its.length > 0 && its.every((s) => !NEW_DOOR.test(s) && (DOOR_FIX.test(s.toLowerCase()) || ITS_HARDWARE.test(s)));
+  if (!its.length || its.some((s) => NEW_DOOR.test(s))) return "";
+  const fixed = (s: string): boolean => DOOR_FIX.test(s) || ITS_HARDWARE.test(s);
+  return its.every(fixed) ? "fixed" : its.some((s) => REPAIR_ORDER.test(s)) && its.every((s) => fixed(s) || !A_NEW_DOOR.test(s)) ? "repair" : "";
 };
 const noBareDoor = (text: string): string => text.split(/[.;\n]+/).filter((s) => s.trim() && !DOOR_ALONE.test(s.trim())).join(". ");
 
@@ -716,8 +721,9 @@ export const cleanLineWording = <T extends { description: string }>(items: T[]):
 // On a Fairstead or Boulevard job their own sheet is read first, and what it
 // had no line for goes on to the list everybody shares.
 export function priceLinesForTexts(texts1: string[], opts1: PriceMatchOpts = {}): PriceLineOut[] {
-  const light = opts1.about || texts1, said = opts1.before ? texts1 : texts1.map((x) => sameDoor(x, light)), opts = opts1.before || !opts1.about ? opts1 : { ...opts1, about: opts1.about.map((x) => sameDoor(x, light)) };
-  const book = opts.book || FOR_OTHERS, alone = opts.alone || [], typed = opts.typed ? [opts.typed] : [], texts = alone.length || typed.length ? [...said, ...typed, ...alone] : said;
+  const book = opts1.book || FOR_OTHERS, listed = !opts1.before && book.some((p) => p.sheet) ? asSentences : (x: string) => x;
+  const all = texts1.map(listed), about = opts1.about?.map(listed), light = about || all, own = listed === asSentences, said = opts1.before ? all : all.map((x) => sameDoor(x, light, own)), opts = opts1.before || !about ? opts1 : { ...opts1, about: about.map((x) => sameDoor(x, light, own)) };
+  const alone = opts.alone || [], typed = opts.typed ? [opts.typed] : [], texts = alone.length || typed.length ? [...said, ...typed, ...alone] : said;
   const theirs = book.some((p) => p.sheet), sheet: SheetRead = theirs ? readPartnerSheet(texts, book, opts.about, alone.length, typed.length) : { lines: [], rest: opts.before ? texts : texts.map(askedFor), wet: [] };
   // (apart: what a person typed is known, and the PO's own texts are read as if it wasn't there)
   const apart = opts.typed !== undefined, po = said.length, bare = !opts.before && noPaint(texts), poBare = apart && bare ? noPaint(said) : bare;
@@ -747,8 +753,8 @@ export function priceLinesForTexts(texts1: string[], opts1: PriceMatchOpts = {})
   }
   // "Tenant locked out, need door opened" over the row "Door": that row is the door in the sentence, and nobody asked for a new one
   const heard = apart ? said : texts;
-  if (theirs && !opts.before && merged.has("door") && !heard.some((x) => DOOR_ALONE.test(x) && /replacement/i.test(x)) && doorOnlyFixed([...heard, ...(opts.about || [])]) && !each.slice(heard.length).some((ks) => ks.includes("door"))
-    && each.slice(0, heard.length).every((ks, i) => !ks.includes("door") || DOOR_ALONE.test(texts[i]) || !readList(noBareDoor(sheet.rest[i]), { ...shared, bundle: false }).some((l) => l.key === "door"))) merged.delete("door");
+  const fixed = theirs && !opts.before && merged.has("door") && !heard.some((x) => DOOR_ALONE.test(x) && /replacement/i.test(x)) ? doorOnlyFixed([...heard, ...(opts.about || [])]) : "";
+  if (fixed && !each.slice(heard.length).some((ks) => ks.includes("door")) && (fixed === "repair" || each.slice(0, heard.length).every((ks, i) => !ks.includes("door") || DOOR_ALONE.test(texts[i]) || !readList(noBareDoor(sheet.rest[i]), { ...shared, bundle: false }).some((l) => l.key === "door")))) merged.delete("door");
   // ("HQS repair front door" over the row "Replace front door" is one new door)
   if (merged.has("door") && merged.has("hqs_front_fix") && heard.some((x) => NEW_DOOR.test(x) && A_FRONT_DOOR.test(x)) && heard.every((x, i) => !each[i].includes("hqs_front_fix") || DOOR_ALONE.test(x))) merged.delete("hqs_front_fix");
   // the description's "repair wall 80 sq ft" and the row's "Plaster/Paint" are one plaster job: the words that carry the feet
@@ -766,7 +772,8 @@ export const unpricedWork = (texts: string[], book: PriceItem[]): { what: string
   if (!book.some((p) => p.sheet)) return [];
   const shared = book.filter((p) => !p.sheet);
   // (a room's own door or its hinges are nobody's apartment door, so they go on in words; the paint on that door is in the paint line)
-  return (readPartnerSheet(texts.map((x) => sameDoor(x, texts)), book).left || []).filter((x) => readList(x.what, { book: shared, theirs: true, bundle: false }).every((l) => x.trim || (x.held && /^(?:door|hinge_)/.test(l.key))));
+  const all = texts.map(asSentences);
+  return (readPartnerSheet(all.map((x) => sameDoor(x, all, true)), book).left || []).filter((x) => readList(x.what, { book: shared, theirs: true, bundle: false }).every((l) => x.trim || (x.held && /^(?:door|hinge_)/.test(l.key))));
 };
 export const priceLinesFor = (text: string, opts: PriceMatchOpts = {}): PriceLineOut[] => priceLinesForTexts([text], opts);
 
@@ -1535,7 +1542,8 @@ export function linesFromPoRead(f: { desc: string; scope: string; rows: { descri
   // (another partner's rows run on, a wrapped line being one sentence, but a row that is a line of the list is one by itself)
   const listed = (r: { description: string }): boolean => bk.some((p) => sameText(p.description, r.description));
   // ("Paint bathroom and front door", or just "Front door", then "Kitchen faucet broken": nobody said that door is broken)
-  const byItself = (a: string, b: string): boolean => /^\s*[A-Z]/.test(b) && !/(?:,|-|\/|&|\b(?:and|or|of|the|a|in|on|at|to|for|with|from|by))\s*$/i.test(a) && (((/\bpaint[^.;]*\bdoors?\s*$/i.test(a) || (DOOR_ALONE.test(a) && /\bdoors?\s*$/i.test(a))) && ITS_OWN_ITEM.test(b.trim().toLowerCase())) || !/[a-z]/i.test(askedFor(a).replace(/\b(?:the|a|an|and)\b/gi, "")) || !/[a-z]/i.test(askedFor(b).replace(/\b(?:the|a|an|and)\b/gi, "")) || (/^\s*(?:please\s+)?(?:re-?\s?)?(?:replac|install|repair|provid|suppl|remov|clean|fix|paint|plaster|scrap|new\b|(?:\w+\s+){0,2}(?:doors?|locks?|closers?)\b)/i.test(b) && !(onlyTrades(a) || onlyTrades(b))));
+  const A_BARE_THING = /^\s*(?:\w+\s+){0,3}?(?:detectors?|alarms?|faucets?|sinks?|cabinets?|vanity|outlets?|windows?|walls?|ceilings?|floors?|tiles?|toilets?|tubs?|bathtubs?|radiators?|lights?|fixtures?|mirrors?)\s*$/i;
+  const byItself = (a: string, b: string): boolean => /^\s*[A-Z]/.test(b) && !/(?:,|-|\/|&|\b(?:and|or|of|the|a|in|on|at|to|for|with|from|by))\s*$/i.test(a) && (((/\bpaint[^.;]*\bdoors?\s*$/i.test(a) || (DOOR_ALONE.test(a) && /\bdoors?\s*$/i.test(a))) && (ITS_OWN_ITEM.test(b.trim().toLowerCase()) || A_BARE_THING.test(b))) || !/[a-z]/i.test(askedFor(a).replace(/\b(?:the|a|an|and)\b/gi, "")) || !/[a-z]/i.test(askedFor(b).replace(/\b(?:the|a|an|and)\b/gi, "")) || (/^\s*(?:please\s+)?(?:re-?\s?)?(?:replac|install|repair|provid|suppl|remov|clean|fix|paint|plaster|scrap|new\b|(?:\w+\s+){0,2}(?:doors?|locks?|closers?)\b)/i.test(b) && !(onlyTrades(a) || onlyTrades(b))));
   const inRows = theirs ? rows.map(aRow).join("\n") : rows.map((r, i) => `${i ? (listed(r) || listed(rows[i - 1]) || byItself(rows[i - 1].description, r.description) ? ". " : " ") : ""}${r.description}`).join("");
   const said = [...new Set([f.desc, f.scope, inRows].map((x) => (x || "").trim()).filter(Boolean))];
   // an HQS wall, ceiling or room comes out as the sheet's own line, counted

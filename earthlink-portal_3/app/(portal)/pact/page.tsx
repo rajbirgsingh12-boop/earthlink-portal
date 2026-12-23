@@ -24,7 +24,7 @@ import WorkLines from "@/components/WorkLines";
 import Letterhead from "@/components/Letterhead";
 import Toast, { useFlash } from "@/components/Toast";
 import { scrollTo, stagger } from "@/lib/motion";
-import { applyMeasure } from "@/lib/measure";
+import { applyMeasure, sheetsWord } from "@/lib/measure";
 import { useLive } from "@/lib/useLive";
 import { findDupe, borrowPartner, DUPE_COLS } from "@/lib/po";
 import { INVOICE_FLOOR, insertJob, subtotalOf, intakePoFile, claimInvoiceNo, noMoney } from "@/lib/pactIntake";
@@ -36,8 +36,8 @@ import { bigWords, fitPictures, fitsPdf, overWhy, shrinkAll, shrinkImage } from 
 import { photoLimits } from "@/lib/photoLimitsSaved";
 import { MB, mbWords } from "@/lib/photoLimits";
 import { parsePactPoText, type PactPoFields, type PoItem } from "@/lib/parsePactPo";
-import { priceLinesFor, normUnit, loadPrices, attnFrom, DEFAULT_ATTN, type PriceItem, type PriceStore, cleanLineWording, unitFor, mergePricedLines, linesFromPoRead, bookFor, PRICE_BOOK, buttonTexts, saidOnJob, jobKeys, priceJob, pricedSays, sameLines, asListed, soldByThePiece, MOST_OF_ONE, ASK_ABOVE, typedOn, lineOff } from "@/lib/priceBook";
-import { isFlat } from "@/lib/partnerSheet";
+import { priceLinesFor, normUnit, loadPrices, attnFrom, DEFAULT_ATTN, type PriceItem, type PriceStore, cleanLineWording, unitFor, mergePricedLines, linesFromPoRead, bookFor, PRICE_BOOK, buttonTexts, saidOnJob, jobKeys, priceJob, pricedSays, sameLines, asListed, soldByThePiece, MOST_OF_ONE, ASK_ABOVE, typedOn, lineOff, bySheet, sheetsFor, unitOn, isRockLine } from "@/lib/priceBook";
+import { isFlat, byTheBuilding, onPartnerSheet, SHEET_ROCK } from "@/lib/partnerSheet";
 
 // the remembered rows go in before the first paint (on the server there is no paint to beat)
 const useBeforePaint = typeof window === "undefined" ? useEffect : useLayoutEffect;
@@ -434,6 +434,8 @@ export default function Pact() {
   // gets: Fairstead and Boulevard have their own list, and an HQS sheet
   const bookOf = (j: Job, text: string, list: PriceItem[]): PriceItem[] =>
     bookFor(list, { partner: j.partner, bill_to: j.bill_to, unit: j.property_unit, text, keys: jobKeys(itemsOf(j), list) });
+  // (the unit a line typed on it starts with: sheet rock is by the sheet on theirs)
+  const unitOfJob = (j: Job) => (words: string): string => unitOn(words, onPartnerSheet({ partner: j.partner, bill_to: j.bill_to, keys: jobKeys(itemsOf(j), PRICE_BOOK) }));
   // the job as the page has it right now, for an Undo tapped seconds later
   const jobsNow = useRef(jobs);
   jobsNow.current = jobs;
@@ -1235,9 +1237,10 @@ export default function Pact() {
       const a = was[i], b = items[i];
       if (a.description !== b.description || (a.unit || "") !== (b.unit || "") || Number(a.unit_price) !== Number(b.unit_price) || (a.key || "") !== (b.key || "")) return false;
       if (Number(a.qty) === Number(b.qty)) continue;
-      const listPrice = b.key ? bk.find((p) => p.key === b.key)?.price : undefined;
-      // (how many walls an HQS PO means by "walls" is the same guess)
-      if ((normUnit(b.unit || "") !== "ROOM" && !(isFlat(b.key) && Number(b.qty) <= MOST_OF_ONE)) || listPrice === undefined || Number(b.unit_price) !== listPrice) return false;
+      // (how many walls, sheets, hours or buildings the PO means is the same guess: its note asks for the real number)
+      const unit = normUnit(b.unit || ""), listed = b.key ? bk.find((p) => p.key === (unit === "SHEET" && b.key === "sheetrock" ? SHEET_ROCK : b.key)) : undefined;
+      const guess = unit === "ROOM" || (!!listed?.sheet && normUnit(listed.unit) === unit && (unit === "SHEET" || unit === "HOUR" || ((isFlat(b.key) || byTheBuilding(b.key)) && Number(b.qty) <= MOST_OF_ONE)));
+      if (!guess || !listed || Number(b.unit_price) !== listed.price) return false;
       moved = true;
     }
     return moved;
@@ -1247,6 +1250,7 @@ export default function Pact() {
   // from before the first keystroke are kept here, per job, and that is what
   // the save compares against; the save clears it.
   const beforeEdit = useRef<Record<string, Item[]>>({});
+  const shortOf = (it: Item): string => it.description.split(/[,:;\n]/)[0].trim() || "This line";
   const setItems = (j: Job, items0: Item[], persist = false, baseline = false) => {
     // A Sales Tax, Subtotal or Total line is never a work line: the invoice
     // adds the tax once, under the total. Typed in, or left over from an old
@@ -1261,15 +1265,21 @@ export default function Pact() {
     // 40 times over, and the office sees no dollars to notice it by: asked, not guessed at
     if (persist && !canPrice) {
       const list = book?.items || PRICE_BOOK, had = beforeEdit.current[j.id] ?? itemsOf(j);
+      let feet = false;                               // (what went back may have been square feet)
       const fixed = items.map((it, i) => {
         const n = Number(it.qty), twins = had.filter((x) => x.key === it.key && x.description === it.description);
         // (with a line taken off or put back the others stand in new places: found by their words, and one put back is no count just typed)
         const w = had.length !== items.length ? twins.find((x) => Number(x.qty) === n) || twins[0] : had[i]?.key === it.key ? had[i] : had.find((x) => x.key === it.key);
-        if (!w || n <= ASK_ABOVE || n === Number(w.qty) || !soldByThePiece(it.key, list)) return it;
-        const room = normUnit(it.unit || "") === "ROOM", what = it.description.split(/[,:;\n]/)[0].trim() || "This line";
-        return window.confirm(`${what}: priced by the ${room ? "room" : "piece"}, not by the square foot. Are there really ${n} ${room ? "rooms" : "of them"}? Cancel puts back ${Number(w.qty) || 1}.`) ? it : { ...it, qty: Number(w.qty) || 1, unit: w.unit, counted: w.counted };
+        // (more hours than a day has; a count of buildings is asked about in commitLines, whoever types it)
+        const hourly = list.some((p) => p.key === it.key && p.sheet && normUnit(p.unit) === "HOUR");
+        if (!w || n <= (hourly ? MOST_OF_ONE : ASK_ABOVE) || n === Number(w.qty) || byTheBuilding(it.key) || !(hourly || soldByThePiece(it.key, list))) return it;
+        const room = normUnit(it.unit || "") === "ROOM", what = shortOf(it);
+        const ask = hourly ? `priced by the hour. Are there really ${n} hours?` : `priced by the ${room ? "room" : "piece"}, not by the square foot. Are there really ${n} ${room ? "rooms" : "of them"}?`;
+        if (window.confirm(`${what}: ${ask} Cancel puts back ${Number(w.qty) || 1}.`)) return it;
+        if (!hourly) feet = true;
+        return { ...it, qty: Number(w.qty) || 1, unit: w.unit, counted: w.counted };
       });
-      if (fixed.some((it, i) => it !== items[i])) flash("The quantity went back. Put the square feet in the notes.");
+      if (fixed.some((it, i) => it !== items[i])) flash(`The quantity went back.${feet ? " Put the square feet in the notes." : ""}`);
       items = fixed;
     }
     if (!persist && !beforeEdit.current[j.id]) beforeEdit.current[j.id] = itemsOf(j);
@@ -1327,7 +1337,34 @@ export default function Pact() {
     const had = beforeEdit.current[j.id] ?? itemsOf(j), list = book?.items || PRICE_BOOK;
     const texts = buttonTexts(j.description || "", had, list, j), theirs = bookOf(j, saidOnJob(texts, had, list), list);
     if (had.length !== items.length) { setItems(j, lineOff(had, items, theirs, texts), true); return; }
-    setItems(j, items.map((it, i) => typedOn(it, had[i], theirs, texts)), true);
+    // Two counts are asked about whoever types them, because an old habit bills many times over. Sheet rock on a Fairstead or
+    // Boulevard job goes by the sheet, and square feet typed there would bill a sheet for every one of them (more than a job has:
+    // the office, who sees no dollars, is asked sooner. And any number that stood in square feet until now). Their building
+    // hallway is one price however many floors
+    const says: string[] = [], inSheets = (x: Item): boolean => normUnit(x.unit || "") === "SHEET";
+    const next = items.map((it, i) => {
+      const w = had[i], n = Number(it.qty), k = sheetsFor(n), typed = n !== Number(w.qty);
+      let ok = it;
+      if (theirs.some(bySheet) && inSheets(it) && isRockLine(it) && (typed || !inSheets(w)) && n > (normUnit(w.unit || "") === "SF" && !typed ? 1 : canPrice ? MOST_OF_ONE : ASK_ABOVE)
+        && !window.confirm(`Sheet rock on this job goes by the sheet. OK if it is really ${sheetsWord(n)}. Cancel if it is ${n} square feet: that is ${sheetsWord(k)}.`)) {
+        ok = { ...it, qty: k };
+        says.push(`${n} sq ft of sheet rock went on as ${sheetsWord(k)}.`);
+      } else if (byTheBuilding(it.key) && typed && n > 1
+        && !window.confirm(`${shortOf(it)}: one price for the whole building, however many floors. Are there really ${n} buildings? Cancel puts back ${Number(w.qty) || 1}.`)) {
+        ok = { ...it, qty: Number(w.qty) || 1 };
+        says.push("The quantity went back.");
+      }
+      const out = typedOn(ok, w, theirs, texts);
+      // (the unit typed over it, or square feet beside the price for a sheet: they are put in sheets)
+      const m = Number(out.qty), changed = m !== Number(ok.qty);
+      if (inSheets(out) && !inSheets(ok)) says.push(!changed ? (inSheets(w) ? "Sheet rock on this job goes by the sheet, so its unit stays SHEET." : "Sheet rock on this job goes by the sheet.")
+        : `Sheet rock on this job goes by the sheet, so ${normUnit(ok.unit || "") === "SF" && m === k ? `${n} sq ft went on as ${sheetsWord(m)} (a sheet is 4 by 8 feet).` : `${sheetsWord(m)} went on: check that number.`}`);
+      // (other work typed over sheets or hours doesn't keep their count)
+      else if (changed) says.push(`The quantity is ${m} with the new words: check that number.`);
+      return out;
+    });
+    if (says.length) flash(says.join(" "));
+    setItems(j, next, true);
   };
 
   // A paper the portal made gets kept on the job, next to the PO and the
@@ -1995,7 +2032,7 @@ export default function Pact() {
                   {/* (while "Price from list" works, the boxes are off: a number typed then would land on another line) */}
                   {canEdit && (
                     <fieldset className="min-w-0" disabled={doing === `price:${j.id}`}>
-                    <WorkLines items={itemsOf(j)} canPrice={canPrice} bufferKey={`${j.id}:wl`}
+                    <WorkLines items={itemsOf(j)} canPrice={canPrice} bufferKey={`${j.id}:wl`} unitOf={unitOfJob(j)}
                       onChange={(next) => setItems(j, next)} onCommit={(next) => commitLines(j, next)}
                       flashWithUndo={flashWithUndo}
                       taxPct={canPrice ? taxRate(j) : undefined}
@@ -2062,7 +2099,7 @@ export default function Pact() {
                 <div><div className="section-label mb-1">Total (with tax)</div>
                   <div className="field flex items-center bg-paper font-mono font-semibold">{fmt(invTotal(j))}</div></div>
               </div>
-              <WorkLines items={items} canPrice bufferKey={`${j.id}:inv`}
+              <WorkLines items={items} canPrice bufferKey={`${j.id}:inv`} unitOf={unitOfJob(j)}
                 onChange={(next) => setItems(j, next)} onCommit={(next) => commitLines(j, next)} flashWithUndo={flashWithUndo} />
               </fieldset>
           </Modal>

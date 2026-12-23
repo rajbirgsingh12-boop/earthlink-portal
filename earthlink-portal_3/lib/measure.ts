@@ -6,7 +6,7 @@
 // number here is a starting point the tape measure overrules, and the
 // screen says so. Nothing in this file touches the database or the screen;
 // the measuring itself lives in lib/smartMeasure.ts (server only).
-import { normUnit } from "./priceBook";
+import { normUnit, sheetsFor, PRICE_BOOK } from "./priceBook";
 
 export type Surface = "wall" | "ceiling" | "floor" | "other";
 export type Confidence = "low" | "medium" | "high";
@@ -45,7 +45,7 @@ export const MAX_SQFT = 5000;         // no apartment wall is bigger; anything a
 
 // ---- the square-foot lines on a job ----
 export const SF_KEYS = ["plaster", "wall_repair", "popcorn", "sheetrock"];
-export interface SfLine { description: string; qty: number; unit: string; unit_price: number; key?: string; base?: string; over?: string }
+export interface SfLine { description: string; qty: number; unit: string; unit_price: number; key?: string; base?: string; over?: string; po?: string }
 // Painting and priming are priced by the room or by the apartment, never by
 // the square foot — and a PO that printed no unit can still land here as
 // "SF". Putting square feet on one of those would multiply an apartment
@@ -56,6 +56,13 @@ const isPainting = (it: SfLine): boolean =>
 export const isSfLine = (it: SfLine): boolean =>
   !isPainting(it) && ((!!it.key && SF_KEYS.includes(it.key)) || normUnit(it.unit || "") === "SF");
 export const sfLines = (items: SfLine[]): number[] => items.map((it, i) => (isSfLine(it) ? i : -1)).filter((i) => i >= 0);
+// Fairstead and Boulevard pay for sheet rock by the sheet, so on that line the square feet become sheets, and its price never
+// multiplies the square feet (only sheet rock, and never a line that stands at the price of a square foot: that is somebody else's)
+type RockLine = { unit?: string; key?: string; unit_price?: number };
+export const goesBySheet = (it: RockLine | undefined): boolean => !!it && normUnit(it.unit || "") === "SHEET" && (!it.key || it.key === "sheetrock") && !PRICE_BOOK.some((p) => p.key === "sheetrock" && p.price === Number(it.unit_price));
+export const sheetsWord = (n: number): string => `${n} sheet${n === 1 ? "" : "s"}`;
+// "120 sq ft", or on that line "120 sq ft (4 sheets)"
+export const asPut = (it: RockLine | undefined, sqft: number): string => `${sqft} sq ft${goesBySheet(it) && sqft > 0 ? ` (${sheetsWord(sheetsFor(sqft))})` : ""}`;
 // the line the panel starts on: one the price book itself calls square feet.
 // A line read off a PO is offered, but never chosen for the owner.
 export const firstSfLine = (items: SfLine[]): number | null => {
@@ -170,7 +177,8 @@ export function applyMeasure(items: SfLine[], lineIndex: number | null, sqft: nu
   const n = roundSf(sqft);
   const next = items.map((it) => ({ ...it }));
   if (lineIndex !== null && lineIndex >= 0 && lineIndex < next.length) {
-    next[lineIndex] = { ...next[lineIndex], qty: n, unit: normUnit(next[lineIndex].unit || "") === "SF" ? next[lineIndex].unit : "SF" };
+    const it = next[lineIndex];
+    next[lineIndex] = goesBySheet(it) ? { ...it, qty: sheetsFor(n) } : { ...it, qty: n, unit: normUnit(it.unit || "") === "SF" ? it.unit : "SF" };
     return next;
   }
   next.push({ description: "Plaster", qty: n, unit: "SF", unit_price: plasterPrice, key: "plaster" });

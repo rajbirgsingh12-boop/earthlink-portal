@@ -21,9 +21,9 @@
 // writing; this decides and writes the words.
 import { AFTER_HOW, atJob, jobName, langOf, longDay, ofJob, theJob } from "./crewText";
 import { asCount, isMediaName, mediaWords, type MediaCount } from "./media";
-import { isSfLine, roundSf, type SfLine } from "./measure";
+import { goesBySheet, isSfLine, roundSf, sheetsWord, type SfLine } from "./measure";
 import { PARTNER_SHEET } from "./partnerSheet";
-import { normUnit } from "./priceBook";
+import { MOST_OF_ONE, normUnit, sheetsFor } from "./priceBook";
 
 export type Stage = "before" | "after" | "done";
 export type PhotoKind = "before" | "after";
@@ -177,7 +177,7 @@ export const namesFrom = (names: string[], day: string): string[] => names.filte
 export const firstBeforeAt = (names: string[]): number =>
   Math.min(Infinity, ...names.filter((n) => isMediaName(n) && kindOfName(n) === "before").map(photoAt).filter(Boolean));
 // ---- the lines a worker can measure ----
-export type LineUnit = "SF" | "LF" | "ROOM";
+export type LineUnit = "SF" | "LF" | "ROOM" | "SHEET";      // (SHEET: sheet rock on a Fairstead or Boulevard job. Its square feet become sheets)
 export interface MeasureLine { index: number; key: string; name: string; unit: LineUnit; qty: number; has: boolean; words: string[] }
 const isLf = (u: string) => /^(LF|LIN\.? ?FT|LINEAR ?(FT|FEET)|L\.?F\.?)$/.test(normUnit(u || ""));
 // what a line is called in a text, by its price-book key, then by its own words
@@ -214,10 +214,11 @@ export function measureLines(items: SfLine[]): MeasureLine[] {
     const key = it.key || "";
     const qty = Number(it.qty) || 0;
     return {
-      index, key, unit: (sf ? "SF" : room ? "ROOM" : "LF") as LineUnit, qty,
+      index, key, unit: (sf ? (goesBySheet(it) ? "SHEET" : "SF") : room ? "ROOM" : "LF") as LineUnit, qty,
       has: qty > 1,   // the list's own lines start at 1 — that is the blank
       name: NAME_BY_KEY[key] || shortName(it.description),
-      words: [...(KEY_WORDS[key] || []), ...ownWords(itsWords(it))],
+      // ("Paint sheetrock wall": a number said about sheet rock counts no rooms of paint)
+      words: [...(KEY_WORDS[key] || []), ...ownWords(itsWords(it)).filter((w) => !(!!it.po && /^(?:paint_sf|primer)$/.test(key) && KEY_WORDS.sheetrock.some((k) => k.replace(/ /g, "") === w)))],
     };
   }).filter((l): l is MeasureLine => !!l);
 }
@@ -341,6 +342,7 @@ export function parseMeasures(body: string, lines: MeasureLine[], expecting: boo
   // a count of rooms means nothing on a job with no line by the room
   if (!lines.some((l) => l.unit === "ROOM")) for (const c of clauses) c.nums = c.nums.filter((n) => !n.rooms);
   if (!clauses.some((c) => c.nums.length)) return { kind: "none" };
+  const told = Number((body.toLowerCase().match(/\b(\d{1,3})\s*(?:sheets?|hojas?|boards?|tablas?|panels?|planchas?|l[a\u00e1]minas?|pieces?|piezas?|pcs?)\b/) || [])[1] || 0);
   const sums = new Map<number, { qty: number; explicit: boolean; line: MeasureLine | null }>();
   const add = (index: number, line: MeasureLine | null, n: { qty: number; explicit: boolean }) => {
     const cur = sums.get(index) || { qty: 0, explicit: true, line };
@@ -367,6 +369,8 @@ export function parseMeasures(body: string, lines: MeasureLine[], expecting: boo
       // "plaster 120 140": two numbers for one line in one breath — which?
       if (c.nums.length > 1) return { kind: "ask", why: "which", qty: c.nums[0].qty, line: found[0]?.name || "Plaster" };
       if (found[0]) { const bad = wrongKind(found[0], c.nums[0]); if (bad) return bad; }
+      // ("sheetrock 4" on a job that has it by the sheet: 4 sheets, or 4 square feet?)
+      if (found[0]?.unit === "SHEET" && !c.nums[0].explicit && c.nums[0].qty <= MOST_OF_ONE) return { kind: "ask", why: "unit", qty: c.nums[0].qty, line: found[0].name, was: found[0].qty };
       if (newPlaster && opts.flat) return { kind: "ask", why: "noline", qty: c.nums[0].qty };
       if (newPlaster && c.nums[0].rooms) return { kind: "ask", why: "kind", line: "Plaster", want: "SF", qty: c.nums[0].qty, rooms: true };
       add(newPlaster ? -1 : found[0].index, found[0] || null, c.nums[0]);
@@ -390,12 +394,12 @@ export function parseMeasures(body: string, lines: MeasureLine[], expecting: boo
       const roomLines = lines.filter((l) => l.unit === "ROOM" && !sums.has(l.index));
       const take = roomLines.filter((l) => !l.has).length ? roomLines.filter((l) => !l.has) : roomLines;
       for (const l of take) add(l.index, l, roomNums[0]);
-      return sums.size ? finish(sums, lines) : { kind: "none" };
+      return sums.size ? finish(sums, lines, told) : { kind: "none" };
     }
     const withUnit = nums.some((n) => n.explicit);
     // a plain number with no unit, in a text that says anything else, is not a measurement
     const onlyNumbers = clauses.every((c) => c.words.length === 0 || c.words.every((w) => STOP.has(w)));
-    if (!withUnit && (!expecting || !onlyNumbers)) return sums.size ? finish(sums, lines) : { kind: "none" };
+    if (!withUnit && (!expecting || !onlyNumbers)) return sums.size ? finish(sums, lines, told) : { kind: "none" };
     // a number beside a named line's number ("plaster 120 sf, 300 total"): which line is the loose one for?
     if (sums.size) return { kind: "ask", why: "which", qty: nums[0].qty };
     // "ceiling 120 sf" on an HQS job: that ceiling is one price, so the feet are
@@ -410,19 +414,21 @@ export function parseMeasures(body: string, lines: MeasureLine[], expecting: boo
     add(target.index, target, nums[0]);
   }
   if (!sums.size) return { kind: "none" };
-  return finish(sums, lines);
+  return finish(sums, lines, told);
 }
 // the lines named: the same line twice in one text adds up ("plaster 10x8,
 // plaster 12x8"); a line that already carries a number is only changed by a
 // number with its unit on it; nothing bigger than any apartment goes on
 const MAX_ROOMS = 20;
-function finish(sums: Map<number, { qty: number; explicit: boolean; line: MeasureLine | null }>, lines: MeasureLine[] = []): Parsed {
+// (told: the sheets the worker counted. On a line by the sheet they are what is billed, so when the square feet come to another number the office is asked)
+function finish(sums: Map<number, { qty: number; explicit: boolean; line: MeasureLine | null }>, lines: MeasureLine[] = [], told = 0): Parsed {
   const hits: MeasureHit[] = [];
   for (const [index, s] of sums) {
     const qty = Math.round(s.qty * 100) / 100;
     const byRoom = s.line?.unit === "ROOM" ? { rooms: true as const } : {};
     if (s.line?.unit === "ROOM" ? qty > MAX_ROOMS : qty > MAX_TEXTED_SQFT) return { kind: "ask", why: "big", qty, line: s.line?.name || "Plaster", ...byRoom };
     if (s.line && s.line.has && !s.explicit) return { kind: "ask", why: "unit", qty, line: s.line.name, was: s.line.qty, ...byRoom };
+    if (s.line?.unit === "SHEET" && told && sheetsFor(qty) !== told) return { kind: "ask", why: "unit", qty: told, line: s.line.name, was: s.line.qty };
     hits.push(index === -1 ? { index: -1, qty, plaster: true } : { index, qty });
   }
   // paint and primer go together by the room: the rooms said for one are the other's too, while it is blank
@@ -436,7 +442,7 @@ function finish(sums: Map<number, { qty: number; explicit: boolean; line: Measur
 }
 
 // ---- the numbers onto the job's lines ----
-export interface Change { name: string; qty: number; was: number; unit: LineUnit }
+export interface Change { name: string; qty: number; was: number; unit: LineUnit; feet?: number }      // (feet: the square feet that became these sheets)
 // the prep a new Plaster line brings with it (the owner's rule: plaster is
 // never billed without its primer and paint, by the room) — the prices as
 // Settings saved them and the rooms the job's words name
@@ -465,6 +471,11 @@ export function applyMeasures(items: SfLine[], hits: MeasureHit[], plasterPrice 
     const l = lines.find((x) => x.index === h.index);
     if (!l || !next[h.index]) continue;
     const was = Number(next[h.index].qty) || 0;
+    if (l.unit === "SHEET") {
+      next[h.index] = { ...next[h.index], qty: sheetsFor(qty) };
+      changes.push({ name: l.name, qty: sheetsFor(qty), was, unit: "SHEET", feet: qty });
+      continue;
+    }
     next[h.index] = { ...next[h.index], qty, unit: l.unit === "SF" && normUnit(next[h.index].unit || "") !== "SF" ? "SF" : l.unit === "ROOM" && normUnit(next[h.index].unit || "") !== "ROOM" ? "ROOM" : next[h.index].unit };
     changes.push({ name: l.name, qty, was, unit: l.unit });
   }
@@ -472,7 +483,10 @@ export function applyMeasures(items: SfLine[], hits: MeasureHit[], plasterPrice 
 }
 
 // ---- the words ----
-const unitWord = (u: LineUnit, lang: "en" | "es") => (u === "LF" ? (lang === "es" ? "pies lineales" : "linear ft") : u === "ROOM" ? (lang === "es" ? "cuartos" : "rooms") : lang === "es" ? "pies cuadrados" : "sq ft");
+const unitWord = (u: LineUnit, lang: "en" | "es") => (u === "SHEET" ? (lang === "es" ? "hojas" : "sheets") : u === "LF" ? (lang === "es" ? "pies lineales" : "linear ft") : u === "ROOM" ? (lang === "es" ? "cuartos" : "rooms") : lang === "es" ? "pies cuadrados" : "sq ft");
+// "Plaster 120 sq ft", "Paint 1 room", "Sheetrock 120 sq ft (4 sheets)"
+const wentOn = (c: Change, lang: "en" | "es"): string => (c.feet !== undefined ? `${c.name} ${c.feet} ${unitWord("SF", lang)} (${lang === "es" ? `${c.qty} hoja${c.qty === 1 ? "" : "s"}` : sheetsWord(c.qty)})`
+  : `${c.name} ${c.qty} ${c.unit === "ROOM" && c.qty === 1 ? (lang === "es" ? "cuarto" : "room") : unitWord(c.unit, lang)}`);
 // the example reads off the job's own lines: "plaster 120 sf", "baseboard 200 lf", "paint 3 rooms"
 const exampleName = (l: MeasureLine) => (KEY_WORDS[l.key] || [])[0] || l.words.find((w) => !STOP.has(w)) || l.name.toLowerCase().split(" ")[0];
 const exampleOf = (l: MeasureLine, i: number) => `${exampleName(l)} ${l.unit === "ROOM" ? 3 : l.unit === "LF" ? 200 : i === 0 ? 120 : 40} ${l.unit === "ROOM" ? "rooms" : l.unit === "LF" ? "lf" : "sf"}`;
@@ -575,7 +589,7 @@ export function doorGotText(n0: Count, lang0?: string | null): string {
 // a number a worker texted on their own is on the job's lines, and so on the proposal and the invoice
 export function gotMeasureText(changes: Change[], label: string, lang0?: string | null): string {
   const lang = langOf(lang0);
-  const got = changes.map((c) => `${c.name} ${c.qty} ${c.unit === "ROOM" && c.qty === 1 ? (lang === "es" ? "cuarto" : "room") : unitWord(c.unit, lang)}`).join(", ");
+  const got = changes.map((c) => wentOn(c, lang)).join(", ");
   if (lang === "es") return `Anotado: ${got} ${atJob(label, lang)}. Ya está en la propuesta y la factura.`;
   return `Got it: ${got} ${atJob(label, lang)}. It's on the proposal and the invoice.`;
 }
@@ -622,7 +636,7 @@ export function askMeasureText(p: Extract<Parsed, { kind: "ask" }>, label: strin
 // `lost`: pictures in the text that didn't come through — then nothing is "all set"
 export function gotBothText(kind: PhotoKind, n: Count, label: string, changes: Change[], lang0?: string | null, marked = false, lost = 0): string {
   const lang = langOf(lang0);
-  const got = changes.map((c) => `${c.name} ${c.qty} ${c.unit === "ROOM" && c.qty === 1 ? (lang === "es" ? "cuarto" : "room") : unitWord(c.unit, lang)}`).join(", ");
+  const got = changes.map((c) => wentOn(c, lang)).join(", ");
   const tail = marked ? ` ${MARKED_DONE[lang]}` : "";
   const thanks = lost ? "" : lang === "es" ? " ¡Gracias, todo listo!" : " Thanks, all set!";
   if (lang === "es") {
@@ -901,4 +915,4 @@ export const endedNoteLine = (who: string, when: string, dropped: string): strin
 export const unmarkedNoteLine = (when: string, to: string): string => `↩ ${when} · the AFTER photos were moved to ${to}, so the work-done mark came off`;
 // the line on the job's notes and on the office's card
 export const measureNoteLine = (changes: Change[], who: string, when: string): string =>
-  `📏 ${when} · ${changes.map((c) => `${c.name} ${c.qty} ${c.unit === "LF" ? "lin ft" : c.unit === "ROOM" ? (c.qty === 1 ? "room" : "rooms") : "sq ft"}${c.was > 1 ? ` (was ${c.was})` : ""}`).join(", ")} · texted by ${who || "the crew"}`;
+  `📏 ${when} · ${changes.map((c) => `${c.name} ${c.feet !== undefined ? `${c.feet} sq ft, ${c.qty}` : c.qty} ${c.unit === "SHEET" ? (c.qty === 1 ? "sheet" : "sheets") : c.unit === "LF" ? "lin ft" : c.unit === "ROOM" ? (c.qty === 1 ? "room" : "rooms") : "sq ft"}${c.was > 1 ? ` (was ${c.was})` : ""}`).join(", ")} · texted by ${who || "the crew"}`;

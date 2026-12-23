@@ -13,10 +13,11 @@ import { scrollTo } from "@/lib/motion";
 // dollar here (canPrice). Removing a line is one tap, with an Undo toast.
 export interface WorkLine { description: string; qty: number; unit: string; unit_price: number; key?: string; base?: string; own?: boolean; over?: string; counted?: boolean; po?: string }
 
-export default function WorkLines({ items, canPrice, bufferKey, onChange, onCommit, flashWithUndo, taxPct, onTax, extra }: {
+export default function WorkLines({ items, canPrice, bufferKey, unitOf = unitFor, onChange, onCommit, flashWithUndo, taxPct, onTax, extra }: {
   items: WorkLine[];
   canPrice: boolean;
   bufferKey: string; // keeps this editor's typed numbers apart from another's (the card and the dialog)
+  unitOf?: (words: string) => string; // the unit those words start with on this job (sheet rock is by the sheet on some)
   onChange: (items: WorkLine[]) => void; // every keystroke, for the running totals
   onCommit: (items: WorkLine[]) => void; // on blur: the save
   flashWithUndo: (msg: string, undo: () => void) => void;
@@ -81,18 +82,18 @@ export default function WorkLines({ items, canPrice, bufferKey, onChange, onComm
             onChange={(e) => {
               // the unit follows the words until someone sets it by hand
               // (a line of the price list has the list's: its new words are read when the box is left)
-              const auto = unitFor(e.target.value);
-              update(i, { description: e.target.value, unit: !it.unit || (!it.key && it.unit === unitFor(it.description)) ? auto : it.unit });
+              const auto = unitOf(e.target.value);
+              update(i, { description: e.target.value, unit: !it.unit || (!it.key && it.unit === unitOf(it.description)) ? auto : it.unit });
             }}
             onBlur={() => onCommit(items)} />
           <button type="button" className="btn-icon btn-icon-quiet text-alert" aria-label="Remove line" onClick={() => remove(i)}>✕</button>
-          {/* on a phone the two money boxes are the wide ones: an amount in the thousands never runs over the price beside it */}
-          <div className={`grid basis-full items-start gap-1.5 ${canPrice ? "grid-cols-[3.4fr_2.85fr_3.75fr_5fr] md:grid-cols-4" : "grid-cols-2"}`}>
+          {/* on a phone the two money boxes are the wide ones: an amount in the thousands never runs over the price beside it, and "SHEET" fits its own box */}
+          <div className={`grid basis-full items-start gap-1.5 ${canPrice ? "grid-cols-[3.2fr_3.05fr_3.75fr_5fr] md:grid-cols-4" : "grid-cols-2"}`}>
             <div><div className="section-label">Qty</div>
               <input className="field px-1 py-1.5 text-right font-mono md:px-1.5" inputMode="decimal" aria-label="Quantity"
                 {...num(`${bufferKey}:${i}:q`, Number(it.qty) || 0, (n) => update(i, { qty: n }), (n) => update(i, { qty: n }, true))} /></div>
             <div><div className="section-label">Unit</div>
-              <input className="field px-1 py-1.5 text-center font-mono" autoCapitalize="characters" spellCheck={false} aria-label="Unit" value={it.unit}
+              <input className="field px-0.5 py-1.5 text-center font-mono max-[374px]:tracking-[-0.1em] md:px-1" autoCapitalize="characters" spellCheck={false} aria-label="Unit" value={it.unit}
                 onChange={(e) => update(i, { unit: e.target.value })}
                 onBlur={() => onCommit(items)} /></div>
             {canPrice && (
@@ -102,7 +103,7 @@ export default function WorkLines({ items, canPrice, bufferKey, onChange, onComm
             )}
             {canPrice && (
               <div><div className="section-label">Amount</div>
-                <div className="field flex items-center justify-end bg-paper px-1.5 py-1.5 text-right font-mono text-[13px]">{fmt((Number(it.qty) || 0) * (Number(it.unit_price) || 0))}</div></div>
+                <div className="field flex items-center justify-end bg-paper px-1.5 py-1.5 text-right font-mono text-[13px] max-[374px]:px-1 max-[374px]:text-[12px]">{fmt((Number(it.qty) || 0) * (Number(it.unit_price) || 0))}</div></div>
             )}
           </div>
         </div>

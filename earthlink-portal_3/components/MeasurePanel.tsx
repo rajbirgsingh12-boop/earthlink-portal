@@ -8,7 +8,7 @@ import { sb } from "@/lib/supabase";
 import { shrinkImage } from "@/lib/shrinkImage";
 import { annotate } from "@/lib/photoMark";
 import { scrollTo } from "@/lib/motion";
-import { CONF_LABEL, DEFAULT_HINTS, MAX_PHOTOS, firstSfLine, lineHasNumber, measureNote, measurePhotos, roundSf, sfLines, typedNote, type MeasureHints, type MeasureResult, type PhotoMarks, type SfLine } from "@/lib/measure";
+import { CONF_LABEL, DEFAULT_HINTS, MAX_PHOTOS, asPut, firstSfLine, goesBySheet, lineHasNumber, measureNote, measurePhotos, roundSf, sfLines, sheetsWord, typedNote, type MeasureHints, type MeasureResult, type PhotoMarks, type SfLine } from "@/lib/measure";
 import { byTheWall } from "@/lib/partnerSheet";
 
 // "Sq ft from photos" on a PACT job: pick the photos of the wall or ceiling
@@ -51,6 +51,7 @@ export default function MeasurePanel({ job, onAttach, onApply, onClose, flash }:
   const lines = sfLines(job.items);
   const flat = byTheWall(job.items); // HQS walls at a flat price: no Plaster line goes beside them
   const [lineIdx, setLineIdx] = useState<number | null>(firstSfLine(job.items));
+  const put = (sqft: number): string => asPut(lineIdx === null ? undefined : job.items[lineIdx], sqft); // ("120 sq ft", "120 sq ft (4 sheets)")
   const input = useRef<HTMLInputElement>(null);
   const blockedNote = useRef<HTMLDivElement>(null);
   const [saving, setSaving] = useState(false);
@@ -147,7 +148,7 @@ export default function MeasurePanel({ job, onAttach, onApply, onClose, flash }:
         ? typedNote(total, today(), estimateTotal)
         : measureNote({ ...result, areas: result.areas.map((a, i) => ({ ...a, sq_ft: sqOf(i) })), total_sq_ft: total }, sent.length || 1, today(), estimateTotal);
       const ok = await onApply(lineIdx, total, note);
-      if (ok) { flash(`${total} sq ft is on the job${typedAny ? "" : ". Check it with the tape."}`); onClose(); }
+      if (ok) { flash(`${put(total)} is on the job${typedAny ? "" : ". Check it with the tape."}`); onClose(); }
     } finally { if (alive.current) setSaving(false); }
   };
   // the number typed straight in: onto the line, no photo, no estimate
@@ -156,7 +157,7 @@ export default function MeasurePanel({ job, onAttach, onApply, onClose, flash }:
     setSaving(true);
     try {
       const ok = await onApply(lineIdx, manualN, typedNote(manualN, today()));
-      if (ok) { flash(`${manualN} sq ft is on the job`); onClose(); }
+      if (ok) { flash(`${put(manualN)} is on the job`); onClose(); }
     } finally { if (alive.current) setSaving(false); }
   };
   // which line takes the number — the job's square-foot lines, or a new Plaster line
@@ -187,7 +188,7 @@ export default function MeasurePanel({ job, onAttach, onApply, onClose, flash }:
       footer={result ? (
         <div className="flex flex-wrap items-center gap-2" data-measure-apply>
           <button type="button" className="btn btn-primary" disabled={saving || total <= 0} onClick={apply}>
-            {saving ? "Saving…" : `Put ${total} sq ft on the job`}
+            {saving ? "Saving…" : `Put ${put(total)} on the job`}
           </button>
           <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => { setResult(null); setEdits({}); }}>Measure again</button>
         </div>
@@ -260,7 +261,7 @@ export default function MeasurePanel({ job, onAttach, onApply, onClose, flash }:
             </label>
             {lineChooser()}
             <button type="button" className={`btn mt-2 ${manualN > 0 ? "btn-primary" : "btn-ghost"}`} disabled={saving || !(manualN > 0)} onClick={applyManual} data-measure-manual-go>
-              {saving ? "Saving…" : `Put ${manualN || ""} sq ft on the job`}
+              {saving ? "Saving…" : `Put ${manualN ? put(manualN) : "sq ft"} on the job`}
             </button>
           </Disclosure>
         </>
@@ -308,7 +309,7 @@ export default function MeasurePanel({ job, onAttach, onApply, onClose, flash }:
             {(nMine > 0 || useOwn) && <button type="button" className="btn-link" onClick={() => { setEdits({}); setOwnTotal(""); }}>Use Claude&apos;s estimate for all</button>}
           </div>
           {blocked && (
-            <div ref={blockedNote} className="notice-alert mt-2">That line already has {Number(job.items[lineIdx!].qty)} sq ft. An estimate never replaces a number that is there. Type the new number under Your own total to change it.</div>
+            <div ref={blockedNote} className="notice-alert mt-2">That line already has {goesBySheet(job.items[lineIdx!]) ? sheetsWord(Number(job.items[lineIdx!].qty)) : `${Number(job.items[lineIdx!].qty)} sq ft`}. An estimate never replaces a number that is there. Type the new number under Your own total to change it.</div>
           )}
           <label className="mt-1 flex flex-wrap items-center gap-2 text-[13px]" data-measure-own>
             <span className="section-label">Your own total</span>

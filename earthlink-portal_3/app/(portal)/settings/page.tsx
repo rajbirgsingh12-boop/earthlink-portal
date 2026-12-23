@@ -21,6 +21,7 @@ import { ROLE_LABEL, ROLE_OPTIONS } from "@/lib/roles";
 import { PKG_DEFAULTS, type PkgInfo, loadPkgInfo, savePkgInfo } from "@/lib/packageDocs";
 import { PRICE_BOOK, PRICE_GROUPS, HQS_GROUPS, CUSTOM_GROUP, EMPTY_STORE, DEFAULT_ATTN, attnFrom, blankCustom, bookFrom, keywordsRe, alsoOnSheet, loadPrices, savePrices,
   type PriceItem, type PriceOverride, type PriceStore, type CustomItem } from "@/lib/priceBook";
+import { SHEET_ROCK, byTheBuilding } from "@/lib/partnerSheet";
 import { cleanPhone, prettyPhone } from "@/lib/notify";
 import { langOf, LANG_LABEL, type Lang } from "@/lib/crewText";
 import LangToggle from "@/components/LangToggle";
@@ -29,8 +30,8 @@ import PhotoLimitsCard from "@/components/PhotoLimitsCard";
 // the two roles people are offered come from lib/roles.ts: Admin 1 sees
 // everything; Admin 2 works PACT without ever seeing a price, an amount, an
 // invoice or a proposal (internally these are the existing admin/office roles)
-// how a line is measured: counted, by the square foot, by the room, or by the hour
-const UNITS = ["EACH", "SF", "ROOM", "HOUR"];
+// how a line is measured: counted, by the square foot, by the sheet, by the room, or by the hour
+const UNITS = ["EACH", "SF", "SHEET", "ROOM", "HOUR"];
 
 // the letterhead boxes: what each is called, and a hint where the name alone doesn't say
 const FIELDS: [keyof Org, string, string?][] = [
@@ -296,8 +297,10 @@ export default function Settings() {
     const mine = typedNum(`${p.key}:price`, ovOf(p.key).price), money = (v: number) => `$${v.toLocaleString("en-US")}`;
     return [
       p.when === "building" ? "Fairstead and Boulevard, work in the building and not in an apartment." : p.sheet && !isHqsGroup(p.group) ? "Fairstead and Boulevard only." : "",
+      p.key === SHEET_ROCK ? "A sheet is 4 by 8 feet: square feet on a PO are put in sheets." : p.key === "sheetrock" ? "Everybody but Fairstead and Boulevard. Theirs is \"Sheet rock, per sheet\"."
+        : byTheBuilding(p.key) ? "One price for the whole building, however many floors." : p.sheet && p.unit === "HOUR" ? "One hour goes on unless the PO says how many." : "",
       mine === undefined && p.others !== undefined ? `Fairstead and Boulevard. Everybody else stays at ${money(p.others)}, unless you type a price here: then it is the price for all of them.` : "",
-      mine !== undefined && mine !== p.price ? `Their sheet says ${money(p.price)}. Clear the box to use it.` : "",
+      mine !== undefined && mine !== p.price ? `${p.key === "sheetrock" ? "The built-in price is" : "Their sheet says"} ${money(p.price)}. Clear the box to use it.` : "",
     ].filter(Boolean).join(" ");
   };
 
@@ -771,8 +774,8 @@ export default function Settings() {
               These are the lines a PO gets turned into. Upload a PO and whatever it asks for lands on the job and on the
               proposal, priced from here. Plaster brings its primer and paint along with it. Painting is priced per
               apartment, one coat or two. On a Fairstead or Boulevard PO that says HQS, walls, ceilings, whole rooms, floors,
-              windows, a bedroom or bathroom door and a front door repair take their price from the HQS lines, and a wall
-              is one price, not by the square foot. The other HQS lines, such as closet doors, faucets and detectors, price
+              windows, a bedroom or bathroom door and a front door repair take their price from the HQS lines, and every
+              wall is billed at its own price, not by the square foot. The other HQS lines, such as closet doors, faucets and detectors, price
               any Fairstead or Boulevard job.
               {showWords ? " The wording box is what a PO has to say to pick that line: plain words, separated by commas, e.g. \"textured ceiling, stipple\"." : ""}
             </div>
@@ -804,7 +807,8 @@ export default function Settings() {
                           <div className="mt-1.5 grid grid-cols-[96px_1fr_64px] items-center gap-2 md:grid-cols-[96px_1fr_1fr_64px]">
                             <select className="field w-full pr-6 pl-2 text-left text-[13px]" aria-label="Unit"
                               value={o.unit ?? p.unit} onChange={(e) => setOv(p.key, { unit: e.target.value })}>
-                              {UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
+                              {/* (the price for a sheet is never one for a square foot) */}
+                              {(p.key === SHEET_ROCK ? [p.unit] : UNITS).map((u) => <option key={u} value={u}>{u}</option>)}
                             </select>
                             <label className="flex min-w-0 items-center gap-1">
                               {p.price2 !== undefined && <span className="whitespace-nowrap text-[11px] text-inksoft">1 coat</span>}

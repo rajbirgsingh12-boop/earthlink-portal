@@ -440,7 +440,7 @@ const A_FRONT_DOOR = /\b(?:front|entrance|entry|apartment|apt|main|unit)\s+(?:(?
 // ("Repair front door", "HQS repair: front door" say what it needs. "HQS repairs: door" is a heading with a door under it)
 const REPAIR_IT = /(?:^\W*(?:please\s+)?repair\s+(?:(?:the|a|front|entrance|entry|apartment|apt|main|unit|building|lobby|basement|exit|fire|metal|steel)\s+)*|\brepairs?\b[^a-z]+(?:the\s+)?(?:front|entrance|entry|apartment|apt)\s+(?:(?:entrance|entry|metal|steel)\s+)*)doors?\b|^\W*(?:(?:the|a|front|entrance|entry|apartment|apt|main|unit|metal|steel)\s+)*doors?\s+repairs?\W*$/i;
 // …and an order to repair it is what is wanted, however broken it is ("Front door damaged" over the row "Door repair"). One that is gone can't be repaired
-const REPAIR_ORDER = /^\W*(?:please\s+)?(?:repair|fix)\w*\s+(?:(?:the|a|broken|damaged|cracked|front|entrance|entry|apartment|apt|main|unit|metal|steel)\s+)*doors?\b|\bdoors?\b[^.;]*\bneeds?\s+(?:to\s+be\s+)?(?:repair|fix)|^\W*(?:(?:the|a|front|entrance|entry|apartment|apt|main|unit|metal|steel)\s+)*doors?\s+repairs?\W*$/i;
+const REPAIR_ORDER = /^\W*(?:please\s+)?(?:repair|fix)\w*\s+(?:(?:the|a|broken|damaged|cracked|front|entrance|entry|apartment|apt|main|unit|metal|steel)\s+)*doors?\b|\bdoors?\b[^.;]*\bneeds?\s+(?:to\s+be\s+)?(?:repair|fix)|\bdoors?\b(?:(?!\b(?:replac|install|new\b|beyond\b|past\s+repair))[^.;])*[\s,:/\u2010-\u2015-](?:repair|fix)(?:\s+(?:it|this|that|door|needed|asap|as\s+(?:needed|necessary)|if\s+needed|immediately))*\W*$|^\W*(?:(?:the|a|front|entrance|entry|apartment|apt|main|unit|metal|steel)\s+)*doors?\s+repairs?\W*$/i;
 const A_NEW_DOOR = /\b(?:replac|install|new\b|missing|provid|suppl|chang|swap)/i;
 const doorOnlyFixed = (texts: string[]): "" | "fixed" | "repair" => {
   // (each row a sentence of its own: the "Bathroom faucet leaking" under "Front door" says nothing about that door)
@@ -451,7 +451,7 @@ const doorOnlyFixed = (texts: string[]): "" | "fixed" | "repair" => {
   const its = said.some((s) => A_FRONT_DOOR.test(s)) ? said.filter((s) => !allInside(s)) : said;
   if (!its.length || its.some((s) => NEW_DOOR.test(s))) return "";
   const fixed = (s: string): boolean => DOOR_FIX.test(s) || ITS_HARDWARE.test(s);
-  return its.every(fixed) ? "fixed" : its.some((s) => REPAIR_ORDER.test(s)) && its.every((s) => fixed(s) || !A_NEW_DOOR.test(s)) ? "repair" : "";
+  return its.some((s) => REPAIR_ORDER.test(s)) && its.every((s) => fixed(s) || !A_NEW_DOOR.test(s)) ? "repair" : its.every(fixed) ? "fixed" : "";
 };
 const noBareDoor = (text: string): string => text.split(/[.;\n]+/).filter((s) => s.trim() && !DOOR_ALONE.test(s.trim())).join(". ");
 
@@ -736,10 +736,10 @@ export function priceLinesForTexts(texts1: string[], opts1: PriceMatchOpts = {})
     each.push(read.map((l) => l.key));
     for (const l of read) {
       const had = merged.get(l.key), by = inRooms.get(l.key) || new Map<string, number>();
-      if (l.unit === "ROOM") { for (const [room, k] of (l.key === "paint_sf" && its ? sheet.painted : sheet.wetIn)?.[i] || []) by.set(room, Math.max(by.get(room) || 0, k)); inRooms.set(l.key, by); }
+      if (l.unit === "ROOM") { for (const [room, k] of (l.key === "paint_sf" && its ? sheet.painted : sheet.wetIn)?.[i] || []) by.set(i < po ? room : room.replace("somewhere", "typed"), Math.max(by.get(room) || 0, k)); inRooms.set(l.key, by); }
       if (!had) { merged.set(l.key, { ...l }); continue; }
       // ("paint bedroom" on the PO and "paint bathroom" typed under it are two rooms; the bedroom said twice is one)
-      had.qty = Math.max(had.qty, l.qty, [...by.values()].reduce((a, b) => a + b, 0));
+      had.qty = Math.max(had.qty, l.qty, [...by].reduce((n, [room, k]) => n + (room === "somewhere" && by.size > 1 ? 0 : k), 0));
       if (/^Scrape and /.test(l.description)) had.description = l.description;
     }
   }
@@ -1624,7 +1624,8 @@ export function linesFromPoRead(f: { desc: string; scope: string; rows: { descri
   const newCabinet = theirs && priced.some((it) => it.key === "fb_cabinet");
   if (newCabinet && !priced.some((it) => /^hqs_kitchen_cabinet_/.test(it.key || "")) && said.some(partsApart))
     warnings.push("The PO names a cabinet's doors, drawers or pulls as well as a new cabinet: the new cabinet is on the job, so add the others by hand if they are another cabinet's");
-  if ([f.desc, f.scope, ...(theirs ? [inRows] : rows.map((r) => r.description))].some((x) => asksInsideDoor(newCabinet ? noCabinetDoor(askedFor(x || "")) : askedFor(x || ""))) && !priced.some((it) => isInsideDoor(it.key) || ((!it.key || it.own || !realPrice(it.unit_price) || it.key.startsWith("own:")) && asksInsideDoor(`${it.description} missing`))))
+  // (the row "Closet door" under "Paint closet door" is painted, and no door to add)
+  if ([f.desc, f.scope, ...(theirs ? [inRows] : rows.map((r) => r.description))].map((x) => sameDoor(x || "", said, theirs)).some((x) => asksInsideDoor(newCabinet ? noCabinetDoor(askedFor(x || "")) : askedFor(x || ""))) && !priced.some((it) => isInsideDoor(it.key) || ((!it.key || it.own || !realPrice(it.unit_price) || it.key.startsWith("own:")) && asksInsideDoor(`${it.description} missing`))))
     warnings.push("The PO asks for a door inside the apartment, and the price list has no line for it: add that one by hand");
   // a line of their own beside one of the sheet's that says the same thing may be the one job, twice
   // (a whole room's price has its walls and its ceiling in it)

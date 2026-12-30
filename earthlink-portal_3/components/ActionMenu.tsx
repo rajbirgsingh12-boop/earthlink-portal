@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { oneTap } from "@/lib/secondTap";
 
 // One dropdown for every cluster of related actions. Opens on tap (never
 // hover: phones), closes on a tap outside, Escape, or picking an item.
@@ -94,6 +95,7 @@ export default function ActionMenu({ label, items, variant = "ghost", align = "r
 
   const fire = (it: ActionItem) => {
     if (it.disabled) return;
+    oneTap(); // (a second one would land on what the menu was over)
     setOpen(false);
     trigger.current?.focus();
     if (it.confirm && !window.confirm(it.confirm)) return;

@@ -217,8 +217,21 @@ export default function Schedule() {
     const c = contracts.find((x) => x.id === r.contract_id);
     return `#${r.rel_number} · ${r.location}${c ? ` · ${contractLabel(c)}` : ""}`;
   };
+  // a release put on the day before anyone is on it starts with what its PO says
+  // the work is (typed on the POs tab, or its proposal's); once somebody is on it,
+  // the words are the ones saved with the crew, so a text never says other ones
+  const [poWords, setPoWords] = useState<Record<string, string>>({});
+  useEffect(() => {
+    const want = extraRels.filter((id) => poWords[id] === undefined && !rows.some((x) => x.release_id === id));
+    if (!canEdit || !want.length) return;
+    let on = true;
+    // (read when a release is first put on a day, so the calendar opens as quick as it always did)
+    void import("@/lib/nychaPoAuto").then((m) => Promise.all(want.map(async (id) => [id, await m.poWork(id)] as const))).then((got) => { if (on) setPoWords((p) => ({ ...p, ...Object.fromEntries(got) })); }).catch(() => null);
+    return () => { on = false; };
+  }, [extraRels, rows, canEdit]); // eslint-disable-line react-hooks/exhaustive-deps
   const descOf = (relId: string) =>
-    descBuf[relId] ?? rows.find((x) => x.release_id === relId && (x.description || "").trim())?.description ?? "";
+    descBuf[relId] ?? rows.find((x) => x.release_id === relId && (x.description || "").trim())?.description
+    ?? (rows.some((x) => x.release_id === relId) ? "" : poWords[relId] ?? "");
   // the address: what's typed now → what's saved on the day's rows → the release's own address
   const addrOf = (relId: string) =>
     addrBuf[relId] ?? rows.find((x) => x.release_id === relId && (x.address || "").trim())?.address

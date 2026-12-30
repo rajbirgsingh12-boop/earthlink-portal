@@ -397,7 +397,7 @@ export default function PactCalendar() {
     if (!file || !canEdit || !hold()) return;
     try {
       const out = await intakePoFile(file, priceBook);
-      if (out.kind === "release") { flash("That's a NYCHA release. Upload it on the Releases tab: + Add release, then From release PDFs. PACT only takes partner POs and proposal letters."); return; }
+      if (out.kind === "release") { flash("That's a NYCHA PO. Upload it on the POs tab, under NYCHA. PACT only takes partner POs and proposal letters."); return; }
       if (out.kind === "error") { flash(intakeError(out.message)); return; }
       await load();
       const label = out.po ? `PO ${out.po}` : "That PO";

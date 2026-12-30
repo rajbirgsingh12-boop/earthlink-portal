@@ -18,6 +18,7 @@ import Modal from "@/components/Modal";
 import { DEFAULT_CAP, billSurvey, hoursNote, sheetTotal, splitSurveyNotes, LABOR_KEY, type SheetLine, type HourPart } from "@/lib/surveyTemplate";
 import { MOVEOUT_CONTRACT, MOVEOUT_RELEASE, RELEASE_LINES } from "@/lib/moveoutRelease";
 import { contractKey } from "@/lib/matchRelease";
+import { linesOf, nychaIn, officeOf, placeFor, readWords, relKey, relVariants, sameMoney, sameName, type PoRelease } from "@/lib/nychaPo";
 import type { SmartSurvey } from "@/lib/smartSurvey";
 import { useLive } from "@/lib/useLive";
 import PrintShell from "@/components/PrintShell";
@@ -58,6 +59,13 @@ const HEAD_FIELDS = [
   ["release_number", "Release #"], ["start_date", "Start date"], ["finish_date", "Finish date"],
 ] as const;
 
+// the PO side of a release (its words, its proposal, its work order) comes down when it is first needed, so this tab opens as quick as it always did
+const poSide = () => import("@/lib/nychaPoAuto");
+// a proposal that was on that release before is never just gone: it is named
+const waitAgain = (back: string[]) => (back.length ? `. ${back.join(" and ")} ${back.length > 1 ? "wait" : "waits"} for a PO again` : "");
+const onToo = (p: Proposal, also: string[]) => (also.length ? `. ${p.number} is on release ${also.join(" and ")} too` : "");
+const stillAt = (left: { no: string; bare: boolean } | null) => (!left ? "" : left.bare ? `. Release ${left.no}, where it was before, has no lines left to bill by` : `. Release ${left.no}, where it was before, is still here with its lines`);
+
 export default function Proposals() {
   const [list, setList] = useState<Proposal[]>([]);
   const [doc, setDoc] = useState<Proposal | null>(null);
@@ -71,7 +79,7 @@ export default function Proposals() {
   const [printOpen, setPrintOpen] = useState(false);
   const [pickOpen, setPickOpen] = useState(false);
   const [pickId, setPickId] = useState("");
-  const [relAsk, setRelAsk] = useState<{ p: Proposal; value: string } | null>(null);
+  const [relAsk, setRelAsk] = useState<{ p: Proposal; value: string; here?: { id: string; location: string; amount: number; total: number; canceled: boolean; bare: boolean; nycha: boolean; whose: string } } | null>(null);
   const [listQ, setListQ] = useState("");
   const [listFilter, setListFilter] = useState<"all" | "draft" | "approved">("all");
   // the contract whose walk sheets are on screen — one at a time, so two
@@ -225,6 +233,17 @@ export default function Proposals() {
     }
     if (openDocId.current === p.id) setQty(m);
   };
+  // a link in from the POs tab: ?sheet=<id> opens that sheet
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("sheet") || "";
+    if (!id) return;
+    window.history.replaceState(window.history.state, "", window.location.pathname);
+    void (async () => {
+      const { data, error } = await sb().from("proposals").select("*").eq("id", id).maybeSingle();
+      if (data) void openEditor(data as Proposal);
+      else flash(error ? "Couldn't open that walk sheet. Check your signal and try again." : "That walk sheet is no longer here, it was deleted");
+    })();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // a double tap makes one sheet, not two (the ref catches a second tap that lands before the state does)
   const creatingNow = useRef(false);
   const [creating, setCreating] = useState(false);
@@ -782,24 +801,43 @@ export default function Proposals() {
     performAddToRelease(p, value.trim());
   };
   // step 2: create/update the release under that number
-  const performAddToRelease = async (p: Proposal, rel: string) => {
+  const performAddToRelease = async (p: Proposal, rel: string, over = false) => {
     const c = contracts.find((x) => x.id === p.contract_id);
     if (!c) return;
-    if (rel !== (p.release_number || "").trim()) {
+    const its = await itemsFor(p);
+    const total = its.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.unit_price) || 0), 0);
+    // one release per number per contract ("007" is "7"), looked at before anything is written:
+    // a paid one is settled, and one with another amount (NYCHA's own PDF) is asked about
+    const { data: rows, error: lookErr } = await sb().from("releases").select("*").eq("contract_id", c.id).in("rel_number", relVariants(rel));
+    if (lookErr) { flash("Couldn't check whether that release is already here. Check your signal and try again."); return; }
+    const old = ((rows || []) as PoRelease[]).sort((a, b) => Number(!!b.received) - Number(!!a.received) || Number(!!a.canceled) - Number(!!b.canceled))[0] as PoRelease | undefined;
+    if (old?.received) { flash(`Release ${rel} is already received, so its numbers stay as they are.`); return; }
+    // (its lines are this very sheet's: the new quantities simply take the old ones' place)
+    if (old && its.length > 0 && !over && !sameName(linesOf(old), p.number) && Number(old.amount) > 0 && !sameMoney(old.amount, total)) {
+      const { data: some, error: e } = await sb().from("release_items").select("id").eq("release_id", old.id).limit(1);
+      if (e) { flash("Couldn't read what is on that release. Check your signal and try again."); return; }
+      // (put on from this sheet before the portal wrote that down: the sheet has its number, it has lines, and NYCHA's PDF isn't there)
+      const bare = !(some || []).length, own = !bare && relKey(p.release_number) === relKey(rel) && !nychaIn(old);
+      if (!own) { setRelAsk({ p, value: rel, here: { id: old.id, location: old.location || "", amount: Number(old.amount), total, canceled: !!old.canceled, bare, nycha: nychaIn(old) && !linesOf(old), whose: linesOf(old) } }); return; }
+    }
+    const was = (p.release_number || "").trim(); // (the number it carried till now)
+    if (rel !== was) {
       await sb().from("proposals").update({ release_number: rel }).eq("id", p.id);
       p = { ...p, release_number: rel };
     }
-    const its = await itemsFor(p);
     if (its.length === 0) { flash("No quantities entered on that walk sheet yet"); return; }
-    const total = its.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.unit_price) || 0), 0);
     const addr = [p.address, p.apt && `Apt ${p.apt}`, p.stairhall && `Stairhall ${p.stairhall}`].filter(Boolean).join(", ");
-    // same update-or-create rule as the PDF import: one release per number per contract
-    const { data: existing } = await sb().from("releases").select("id").eq("contract_id", c.id).eq("rel_number", rel).limit(1);
+    // where the work is goes along, but never over an address somebody wrote on the PO (NYCHA's ship-to is only the
+    // office, and the address of the proposal that was on it till now goes with that one)
+    const said = readWords(old?.notes), had = list.filter((x) => x.id !== p.id && x.contract_id === c.id && (relKey(x.release_number) === relKey(rel) || [said.proposal, said.madeFrom, said.linesFrom].some((n) => sameName(x.number, n))));
+    const place = old ? placeFor(old, p, had) : null, stays = place?.stays || "";
     let relId: string;
-    if (existing && existing[0]) {
-      relId = (existing[0] as { id: string }).id;
-      let { error } = await sb().from("releases").update({ amount: total, location: p.development || "", buildings: addr, address: addr }).eq("id", relId);
-      if (error && /column/i.test(error.message)) ({ error } = await sb().from("releases").update({ amount: total, location: p.development || "", buildings: addr }).eq("id", relId));
+    if (old) {
+      relId = old.id;
+      const back = old.canceled ? { canceled: false } : {}; // work approved after all
+      const now = { amount: total, ...(p.development ? { location: p.development } : {}), ...(place?.put.buildings === undefined ? {} : { buildings: place.put.buildings }), ...back };
+      let { error } = await sb().from("releases").update({ ...now, ...(place?.put.address === undefined ? {} : { address: place.put.address }) }).eq("id", relId);
+      if (error && /column/i.test(error.message)) ({ error } = await sb().from("releases").update(now).eq("id", relId));
       if (error) { flash(upgradeHint(error.message, "update the release")); return; }
       await sb().from("release_items").delete().eq("release_id", relId);
     } else {
@@ -821,7 +859,31 @@ export default function Proposals() {
     await sb().from("proposals").update({ status: "approved" }).eq("id", p.id);
     if (doc && doc.id === p.id) setDoc({ ...doc, status: "approved" });
     load();
-    flash(`Release ${rel} ${existing && existing[0] ? "updated" : "created"} on contract ${c.number}. See the Releases tab`);
+    const done = `Release ${rel} ${old ? "updated" : "created"} on contract ${c.number}. ${stays ? `Its address stays ${stays}` : "See the Releases tab"}`;
+    // the release is a PO now: its work order is made from this sheet (POs tab), behind the scenes
+    void poSide().then((m) => m.settlePo(relId, { lines: "sheet", made: p.number, whole: !old, was, added: !old || place?.put.address !== undefined, shipTo: old ? officeOf(old) : "" })).then((d) => {
+      if (d.others.length) { forget(CACHE.list); load(); }
+      if (d.others.length || d.also.length || d.left) flash(`${done}${waitAgain(d.others)}${onToo(p, d.also)}${stillAt(d.left)}`);
+    }).catch(() => null);
+    flash(done);
+  };
+  // the likeliest answer is the main button: NYCHA's own lines stay, another sheet's give way to this one's
+  const keepFirst = !!relAsk?.here && (relAsk.here.nycha || relAsk.here.bare);
+  const relButton = (keep: boolean, look: string) => relAsk?.here && (keep
+    ? <button type="button" className={`btn ${look}`} onClick={() => void tieToRelease()}>Keep {fmt(relAsk.here.amount)}</button>
+    : <button type="button" className={`btn ${look}`} onClick={() => { const { p, value } = relAsk; setRelAsk(null); void performAddToRelease(p, value.trim(), true); }}>Use {fmt(relAsk.here.total)}</button>);
+  // the release was here with another amount, and it stays as it is: the sheet is tied to it by name, for its words
+  const tieToRelease = async () => {
+    if (!relAsk?.here) return;
+    const { p, value, here } = relAsk;
+    setRelAsk(null);
+    const tied = await poSide().then((m) => m.tieAsIs(here.id, p)).catch(() => null), how = tied?.how;
+    if (!tied) { flash("Couldn't tie them. Check your signal and try again."); return; }
+    forget(CACHE.list);
+    if (doc && doc.id === p.id) setDoc({ ...doc, status: "approved", release_number: how === "sheet" ? relKey(value) : "" });
+    load();
+    void poSide().then((m) => m.settlePo(here.id)).catch(() => null);
+    flash((how === "sheet" ? `${p.number} goes with release ${value}, which keeps its amount. Its papers go by this sheet's lines` : `${p.number} goes with release ${value}, which keeps its own lines and amount`) + waitAgain(tied.back) + onToo(p, tied.also) + stillAt(tied.left));
   };
 
   // ---------- delete (works from the dashboard) ----------
@@ -1240,6 +1302,7 @@ export default function Proposals() {
             <RowActions items={[
               { label: "Download PDF", glyph: "⬇", disabled: !!pdfBusy, onSelect: () => downloadPdf(p) },
               { label: "Add to release…", hidden: !p.contract_id, onSelect: () => addToRelease(p) },
+              { label: "Open its PO", hidden: !p.contract_id || p.status === "declined", title: "Its card on the POs tab", href: `/pos?sheet=${p.id}` },
               { label: "Delete…", destructive: true, onSelect: () => deleteProposal(p) }, // deleteProposal keeps its own confirm
             ]} />
           </div>
@@ -1293,17 +1356,25 @@ export default function Proposals() {
 
       {relAsk && (
         <Modal title="Add to release" onClose={() => setRelAsk(null)}
-          primary={<button type="button" className="btn btn-primary" disabled={!relAsk.value.trim()} onClick={submitRelAsk}>Add to release</button>}
-          secondary={<button type="button" className="btn btn-ghost" onClick={() => setRelAsk(null)}>Cancel</button>}>
+          primary={relAsk.here
+            ? relButton(keepFirst, "btn-primary")
+            : <button type="button" className="btn btn-primary" disabled={!relAsk.value.trim()} onClick={submitRelAsk}>Add to release</button>}
+          secondary={relAsk.here
+            ? relButton(!keepFirst, "btn-ghost")
+            : <button type="button" className="btn btn-ghost" onClick={() => setRelAsk(null)}>Cancel</button>}>
           <div className="mb-3 text-sm text-inksoft">
             {[relAsk.p.number, [relAsk.p.job, relAsk.p.development, relAsk.p.address].filter(Boolean).join(" · ") || "NYCHA walk", fmt(Number(relAsk.p.total) || 0)].join(" · ")}
           </div>
           <form onSubmit={(e) => { e.preventDefault(); submitRelAsk(); }}>
             <label className="section-label" htmlFor="rel-number">Release number</label>
             <input id="rel-number" className="field mb-2 mt-1" autoFocus enterKeyHint="done" placeholder="e.g. 12" value={relAsk.value}
-              onChange={(e) => setRelAsk({ ...relAsk, value: e.target.value })} />
+              onChange={(e) => setRelAsk({ p: relAsk.p, value: e.target.value })} />
           </form>
-          <div className="text-xs text-inksoft">Makes release {relAsk.value.trim() || "(number above)"} on contract {contracts.find((x) => x.id === relAsk.p.contract_id)?.number} from this sheet&apos;s lines and total. If that release already exists, it&apos;s updated instead.</div>
+          {relAsk.here ? (
+            <div className="notice-work" role="status" data-here>
+              Release {relAsk.value.trim()} is here already{relAsk.here.canceled ? ", but canceled" : ""}: <b>{[relAsk.here.location, fmt(relAsk.here.amount)].filter(Boolean).join(", ")}</b>. This sheet says <b>{fmt(relAsk.here.total)}</b>. {relAsk.here.bare ? "The release has no lines yet, so its papers go by this sheet's either way. Keep its amount, or put this sheet's on it?" : relAsk.here.nycha ? "Keep the release's own lines and amount (what NYCHA pays by), or put this sheet's on it?" : `${relAsk.here.whose ? `Its lines and amount are ${relAsk.here.whose}'s, not NYCHA's` : "Its lines and amount are not off NYCHA's PDF"}. Put this sheet's on it, or keep the ones it has?`}{relAsk.here.canceled ? " Either way it comes back." : ""}
+            </div>
+          ) : <div className="text-xs text-inksoft">Makes release {relAsk.value.trim() || "(number above)"} on contract {contracts.find((x) => x.id === relAsk.p.contract_id)?.number} from this sheet&apos;s lines and total. If that release already exists, it&apos;s updated instead.</div>}
         </Modal>
       )}
 

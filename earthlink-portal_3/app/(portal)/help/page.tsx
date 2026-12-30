@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import Caps from "@/components/Caps";
 import PageHeader from "@/components/PageHeader";
 import { scrollTo } from "@/lib/motion";
 
@@ -36,6 +37,25 @@ const SECTIONS: { icon?: string; title: string; lines: string[] }[] = [
     ],
   },
   {
+    icon: "📬", title: "NYCHA POs",
+    lines: [
+      "Every NYCHA PO on one card: the work, where it is and how far along it is. No prices here. Those stay on Releases, Proposals and Invoice Package.",
+      "NYCHA's PO is its release, so every release is here by itself, and a proposal waits here until its PO comes. A release with only a number on it shows up once there is something on it.",
+      "To do is work that isn't done yet. Waiting is proposals with no PO yet. Done is finished and not paid. Paid is paid.",
+      "Tap ⬆ Upload NYCHA PO and pick the PDFs NYCHA sent, one or many (one PDF with several POs in it is fine too). The portal makes the PO, finds the proposal it came from (same development, lines and total) and makes its work order. The wrong one? Open the PO and pick another under Proposal.",
+      "When it can't tell which proposal a PO is from, the card says Which proposal? or shows the likely one with a question mark. Open it and tap the one.",
+      "Only have the number? Tap Enter PO number on the proposal. The PO is made from the proposal's lines, and NYCHA's PDF can be uploaded later.",
+      "⬇ Work order is the paper NYCHA signs: the work, what was delivered, and lines for a name, a signature and a date. Its boxes can still be typed in.",
+      "The work comes from the proposal, or from Buildings on Releases when it is written there (Roof door, or B2 4A countertop). Tap a PO to write it your own way, and what was delivered, one item to a line (2 Water Station). It saves as you go, and the work order follows.",
+      "Write the work is the button while nothing says what the work is. The address starts as the development's office when that is all NYCHA's PDF says, so put the building and apartment.",
+      "✓ Done marks the work done on the last day the crew was there. If no crew day is on the schedule it asks what day, because the SOS prints it. Add the signed copy (⋯) keeps a photo or PDF of the signed paper on the PO and marks it done too. If the crew texted it, pick it from the PO's photos.",
+      "SOS form opens NYCHA's Statement of Services with the PO number, the day and the work already in it. Once it's downloaded the card counts the days, and ✓ Paid is the button. On work that was finished before this page, ✓ Paid is the button right away and the SOS form is in ⋯. Not paid yet (⋯ on the Paid tab) takes that back.",
+      "Put it on the schedule (⋯) opens Schedule on the next work day with that release ready for a crew, and the work written in.",
+      "NYCHA pays by its PO, so when its PDF comes in with other lines than the proposal had, the invoice goes by the PO. If the two still differ, the card says so.",
+      "NYCHA said no (⋯) moves a proposal to Turned down, at the bottom of Waiting. Bring back puts it on the list again.",
+    ],
+  },
+  {
     icon: "📗", title: "Price Book",
     lines: [
       "The NYCHA price list for each contract. Pick the price book, then Upload price sheet (⋯) once. Walk sheets and invoices pull their prices from here.",
@@ -53,7 +73,7 @@ const SECTIONS: { icon?: string; title: string; lines: string[] }[] = [
       "A line the list can't match is shown before the sheet is made, so you can add it by hand.",
       "Upload survey PDF (⋯) reads the foreman's survey PDF into a walk sheet the same way. ⬇ Blank survey form (PDF) is the form to fill on site.",
       "Preview and print shows the finished sheet; ⬇ Walk sheet (Excel) downloads it in the NYCHA layout.",
-      "Add to release… (in a sheet's ⋯ menu) turns the walk sheet into a release when the work is approved.",
+      "Add to release… (in a sheet's ⋯ menu) turns the walk sheet into a release when the work is approved. Open its PO (same menu) shows it on the POs tab.",
       "The stamp on each sheet says where it is: Draft, In a release, Sent, Invoiced or Declined.",
     ],
   },
@@ -247,7 +267,7 @@ export default function Help() {
               <a key={id} href={`#${id}`} data-help-anchor={id} aria-current={lit ? "location" : undefined}
                 onClick={(e) => { e.preventDefault(); jump(id); }}
                 className={`inline-flex min-h-[44px] shrink-0 snap-start items-center gap-1.5 whitespace-nowrap rounded-[2px] border px-3 font-mono text-[12px] font-semibold uppercase tracking-wide transition-colors ${lit ? "border-ink bg-ink text-paper" : "border-rule bg-card text-inksoft hover:border-ink hover:text-ink active:bg-rulesoft/60"}`}>
-                {s.icon && <span aria-hidden>{s.icon}</span>}{s.title}
+                {s.icon && <span aria-hidden>{s.icon}</span>}<span><Caps words={s.title} /></span>
               </a>
             );
           })}
@@ -255,7 +275,7 @@ export default function Help() {
       </div>
       {SECTIONS.map((s) => (
         <section key={s.title} id={slug(s.title)} className="card card-pad mb-3 scroll-mt-[112px] sm:scroll-mt-[168px]">
-          <h2 className="mb-1.5 font-display text-base font-bold uppercase">{s.icon ? `${s.icon} ` : ""}{s.title}</h2>
+          <h2 className="mb-1.5 font-display text-base font-bold uppercase">{s.icon ? `${s.icon} ` : ""}<Caps words={s.title} /></h2>
           {s.lines.map((l, i) => <p key={i} className="mb-1 text-[14px] leading-relaxed text-ink">{l}</p>)}
         </section>
       ))}

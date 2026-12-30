@@ -1148,7 +1148,7 @@ export default function Pact() {
       let old = "";
       const out = await intakePoFile(file, async () => { const { items, from } = await readBook(); old = bookSays(from); return items; });
       setBusy(false);
-      if (out.kind === "release") { flash("That's a NYCHA release. Upload it on the Releases tab: + Add release, then From release PDFs. PACT only takes partner POs and proposal letters."); return; }
+      if (out.kind === "release") { flash("That's a NYCHA PO. Upload it on the POs tab, under NYCHA. PACT only takes partner POs and proposal letters."); return; }
       // the intake's own words when it says nothing was made — the hint alone would hide that
       if (out.kind === "error") { flash(/nothing was created/i.test(out.message) ? out.message : upgradeHint(out.message)); return; }
       await load();

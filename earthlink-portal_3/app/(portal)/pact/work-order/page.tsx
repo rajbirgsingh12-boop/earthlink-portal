@@ -138,7 +138,7 @@ const saveBlob = (blob: Blob, name: string) => {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 };
 // the intake's words for a NYCHA release dropped in by mistake, as every tab says them
-const RELEASE_MSG = "That's a NYCHA release. Upload it on the Releases tab: + Add release, then From release PDFs. PACT only takes partner POs and proposal letters.";
+const RELEASE_MSG = "That's a NYCHA PO. Upload it on the POs tab, under NYCHA. PACT only takes partner POs and proposal letters.";
 const NEEDS_UPDATE = "can't be saved until the database update is run (Settings → System check)";
 // the intake's own words when it says nothing was made; the update hint when the database is behind
 const intakeError = (m: string) => (/nothing was created/i.test(m) ? `${plain(m)}${/relation|column|schema/i.test(m) ? ". Run the database update first (Settings → System check)" : ""}`

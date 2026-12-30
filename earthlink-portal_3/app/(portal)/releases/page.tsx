@@ -36,12 +36,23 @@ import PageHeader from "@/components/PageHeader";
 import Modal from "@/components/Modal";
 import Toast, { useFlash } from "@/components/Toast";
 import { scrollTo, stagger } from "@/lib/motion";
+import { NO_PROPOSAL, PAPER_FOLDER, SIGNED_FOLDER, isoOf, keptAsPo, linesOf, mergeWords, readWords, workForForm } from "@/lib/nychaPo";
+import { pdfSafeText } from "@/lib/photoPdf";
 
+// the PO side of a release (its words, its proposal, its work order) comes down when it is first needed, so this tab opens as quick as it always did
+const poSide = () => import("@/lib/nychaPoAuto");
 type Filter = "all" | "chase" | "payroll" | "received" | "canceled" | "hours";
 // the one line a person sees when a write fails; the technical reason goes to the console
 const SAVE_FAIL = "Couldn't save. Check your signal and try again.";
 // "007" and "7" are the same release — a database lookup is exact, so it has to
 // be asked for every shape the number could have been typed in
+// what the POs tab did with a release that just came in, said where it came in
+const poSaid = (po: { proposal: string; matched: boolean; moved: string; paper: string } | null): string => (!po ? "" : [
+  po.proposal && ` It goes with proposal ${po.proposal}${po.matched ? ", matched by its lines and total" : ""}${po.moved ? `, so its address is ${po.moved}` : ""}.`,
+  po.paper === "kept" && " Its work order is in its documents.",
+].filter(Boolean).join(""));
+// NYCHA's form takes plain letters: one arrow or emoji typed in a box would stop all of it
+const formSafe = <T,>(v: T): T => (typeof v === "string" ? v.split(/\r\n|\r|\n/).map((x) => pdfSafeText(x)).join("\n") : Array.isArray(v) ? v.map((x) => formSafe(x)) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, formSafe(x)])) : v) as T;
 const relKeyOf = (v: unknown) => String(v ?? "").trim().replace(/^0+(?=\d)/, "");
 const relVariants = (v: unknown) => {
   const raw = String(v ?? "").trim();
@@ -72,10 +83,10 @@ const CACHE = {
   contracts: "rel:contracts", active: "rel:active", logged: "rel:logged",
   rows: (cid: string) => `rel:rows:${cid}`, ready: (cid: string) => `rel:ready:${cid}`,
 } as const;
-type ReadyCache = { ready: string[]; items: string[]; walks: string[] };
+type ReadyCache = { ready: string[]; items: string[]; walks: string[]; bills?: string[] };
 // the columns the list reads: a 2,000-release contract no longer carries its crews, schedule
 // dates and the rest down to the phone (the import and duplicate tools still read whole rows)
-const LIST_COLS = "id,contract_id,rel_number,location,buildings,ticket,amount,received,payroll_done,canceled,labor_hours,labor_breakdown,invoice_sent,paid_date,attachments,date_completed,pre_check,address";
+const LIST_COLS = "id,contract_id,rel_number,location,buildings,ticket,amount,received,payroll_done,canceled,labor_hours,labor_breakdown,invoice_sent,paid_date,attachments,date_completed,pre_check,address,notes";
 // the remembered list lands before the first frame in the browser (a plain effect on the server, which has no frame)
 const useBeforePaint = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
@@ -191,6 +202,9 @@ export default function Releases() {
     ticket: string; amount: number; hours: number; items: ReleaseItem[];
     breakdown: { cls: string; hours: number }[]; propNote: string;
     pdfFile?: File; propFile?: File;
+    shipTo: string; // the address NYCHA's PDF ships to, whatever is typed in the address box
+    person: string; // and who it says to deliver to
+    rev: number;    // and which version of the PO it is
   } | null>(null);
   const pdfRef = useRef<HTMLInputElement>(null);
   const propRef = useRef<HTMLInputElement>(null);
@@ -216,9 +230,9 @@ export default function Releases() {
   const attachInputRef = useRef<HTMLInputElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const isImg = (n: string) => /\.(jpe?g|png|webp|heic|heif|gif)$/i.test(n);
-  const [sosEdit, setSosEdit] = useState<{ fileBase: string; data: SosData } | null>(null);
+  const [sosEdit, setSosEdit] = useState<{ relId: string; fileBase: string; data: SosData } | null>(null);
   const [sosReady, setSosReady] = useState<Set<string>>(new Set());
-  const [stageData, setStageData] = useState<{ items: Set<string>; walks: Set<string> }>({ items: new Set(), walks: new Set() });
+  const [stageData, setStageData] = useState<{ items: Set<string>; walks: Set<string>; bills: Set<string> }>({ items: new Set(), walks: new Set(), bills: new Set() }); // bills: the walk sheets that carry the number, whose quantities the papers print
   const [invPreview, setInvPreview] = useState<{ number: string; date: string; cNumber: string; relNum: string; dev: string; workOrder: string; rows: DocRow[] } | null>(null);
   // ---- line-item editor (release_items feed the SOS form and the invoice) ----
   // uid is the row's key on screen, so a row that was just added slides in and the others stay put
@@ -275,8 +289,36 @@ export default function Releases() {
   useEffect(() => {
     loadContracts();
     loadLogged();
-    sb().from("org").select("*").single().then(({ data }) => { if (data) { setOrg(data as Org); remember("org", data); } });
+    sb().from("org").select("*").single().then(({ data }) => { if (data) { setOrg(data as Org); remember("org", data); } setOrgAsked(true); });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // links in from the POs tab: ?release=<id> opens that release's contract with
+  // the list searched down to it, and &sos=1 opens its SOS form too, once its
+  // contract's rows and our own letterhead are here to make it from
+  const [linkTo, setLinkTo] = useState<{ id: string; cid: string; sos: boolean; now: Pick<Release, "location" | "ticket" | "date_completed"> } | null>(null); // now: as the PO says it now, the list here can be a remembered one
+  const [orgAsked, setOrgAsked] = useState(false);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const id = params.get("release") || "", sos = params.get("sos") === "1";
+    if (!id) return;
+    window.history.replaceState(window.history.state, "", window.location.pathname);
+    void (async () => {
+      const { data, error } = await sb().from("releases").select("id,contract_id,rel_number,received,canceled,location,ticket,date_completed").eq("id", id).maybeSingle();
+      const r = data as Pick<Release, "id" | "contract_id" | "rel_number" | "received" | "canceled" | "location" | "ticket" | "date_completed"> | null;
+      if (!r) { flash(error ? "Couldn't open that release. Check your signal and try again." : "That release is no longer here, it was deleted"); return; }
+      setFilter(r.canceled ? "canceled" : r.received ? "received" : "all");
+      setQ(r.rel_number); setActive(r.contract_id); setLinkTo({ id, cid: r.contract_id, sos, now: { location: r.location, ticket: r.ticket, date_completed: r.date_completed } });
+    })();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!linkTo) return;
+    if (active !== linkTo.cid) { if (contracts.some((c) => c.id === linkTo.cid)) setActive(linkTo.cid); return; } // (the contracts landed after the link and opened the first one)
+    if (rowsFor !== linkTo.cid || !contracts.some((c) => c.id === linkTo.cid) || (!org && !orgAsked)) return;
+    const r = rows.find((x) => x.id === linkTo.id);
+    if (!r) return;
+    setLinkTo(null);
+    if (linkTo.sos && !readOnly) void genSOS({ ...r, ...linkTo.now });
+  }, [linkTo, active, rowsFor, rows, contracts, org, orgAsked]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // one contract's releases: the first two pages of 1,000 leave together (a third only
   // when the second comes back full). The columns are the ones the list reads; an older
@@ -329,7 +371,7 @@ export default function Releases() {
         if (c) {
           setRows(c); setRowsFor(cid); painted = true;
           const rd = cached<ReadyCache>(CACHE.ready(cid));
-          if (rd) { setSosReady(new Set(rd.ready)); setStageData({ items: new Set(rd.items), walks: new Set(rd.walks) }); }
+          if (rd) { setSosReady(new Set(rd.ready)); setStageData({ items: new Set(rd.items), walks: new Set(rd.walks), bills: new Set(rd.bills || []) }); }
         }
       }
       setBusy(true);
@@ -386,9 +428,12 @@ export default function Releases() {
     );
     const itemsSet = new Set(ready);
     all.forEach((r) => { if (walkNums.has(relNorm(r.rel_number))) ready.add(r.id); });
+    const bills = new Set(walkNums);
+    // a proposal the POs tab tied by name is its walk sheet too (the invoice and the SOS still go by the release's own lines)
+    all.forEach((r) => { const p = readWords(r.notes).proposal; if (p && p !== NO_PROPOSAL) walkNums.add(relNorm(r.rel_number)); });
     setSosReady(ready);
-    setStageData({ items: itemsSet, walks: walkNums });
-    remember(CACHE.ready(cid), { ready: [...ready], items: [...itemsSet], walks: [...walkNums] } as ReadyCache);
+    setStageData({ items: itemsSet, walks: walkNums, bills });
+    remember(CACHE.ready(cid), { ready: [...ready], items: [...itemsSet], walks: [...walkNums], bills: [...bills] } as ReadyCache);
   };
 
   // the release's paperwork at a glance: each stage lights up from data already
@@ -562,6 +607,7 @@ export default function Releases() {
   const genSOS = async (r: Release) => {
     setBusy(true);
     const c = contracts.find((x) => x.id === active);
+    const workAsk = poSide().then((m) => m.poWork(r.id)).catch(() => ""); // what the work was, read alongside the lines
     // prefer the walk sheet (proposal) tied to this release number ("007" = "7")
     const relNorm2 = (v: unknown) => String(v ?? "").trim().replace(/^0+(?=\d)/, "");
     // headers only — the fat qty_map comes in a second, tiny read below
@@ -605,8 +651,7 @@ export default function Releases() {
           unit_price: Number(it.unit_price) || (Number(it.qty) ? (Number(it.amount) || 0) / Number(it.qty) : 0),
         }));
     }
-    setBusy(false);
-    if (rows.length === 0) { flash("No line items on this release. Make a walk sheet with quantities for it, or import the release PDF."); return; }
+    if (rows.length === 0) { setBusy(false); flash("No line items on this release. Make a walk sheet with quantities for it, or import the release PDF."); return; }
     setInvPreview(null); // one preview at a time
     const money2 = (n: number) => (Math.round(n * 100) / 100).toFixed(2);
     // a date typed by hand ("8/14/26", "Aug 14") is still a date — printing
@@ -625,8 +670,11 @@ export default function Releases() {
     const sosTotal = rows.reduce((s, it) => s + it.qty * it.unit_price, 0);
     // the development the work was at: the walk sheet's, else the release's own
     const development = ((prop?.development || "").trim() || (r.location || "").trim()).toUpperCase();
+    // and what it was, when the PO or its proposal says ("FOREST HOUSES-Install temporary fence")
+    const work = workForForm(await workAsk);
+    setBusy(false);
     setSosEdit({
-      fileBase: `SOS_${c?.number || ""}_rel${r.rel_number}`,
+      relId: r.id, fileBase: `SOS_${c?.number || ""}_rel${r.rel_number}`,
       data: {
         vendorName: (org?.company || COMPANY.legalName).toUpperCase(),
         street: (org?.address1 || COMPANY.street).toUpperCase(),
@@ -637,7 +685,7 @@ export default function Releases() {
         poRelease: `${c?.number || ""}-${r.rel_number}`,
         workOrder: r.ticket || "",
         dateOfServices: shortDate(r.date_completed || ""),
-        description: development,
+        description: [development, work].filter(Boolean).join("-"),
         labor,
         materials: [blankSosLine(), blankSosLine(), blankSosLine(), blankSosLine(), blankSosLine()],
         overhead: "", profit: "", totalCost: money2(sosTotal),
@@ -676,6 +724,9 @@ export default function Releases() {
         setBusy(false); return;
       }
     }
+    // (lines that came from a walk sheet and were changed by hand are typed lines from here on: a folder of PDFs leaves them alone)
+    const asTyped = (list: { code?: string | null; description?: string | null; qty?: unknown; uom?: string | null; unit_price?: unknown }[]) => JSON.stringify(list.map((it) => [it.code || "", it.description || "", Number(it.qty) || 0, it.uom || "EA", Number(it.unit_price) || 0]).sort());
+    if (linesOf(itemsRel) && asTyped((prevRows || []) as RelItemRow[]) !== asTyped(rows)) await poSide().then((m) => m.saveWords(itemsRel.id, { madeFrom: "", linesFrom: "" })).catch(() => null);
     setBusy(false);
     setItemsRel(null); setRelItems(null);
     loadRows(active, true);
@@ -832,7 +883,7 @@ export default function Releases() {
             return {
               rel_number: g(m.rel), location: g(m.location), buildings: g(m.buildings), ticket: g(m.ticket),
               amount: adjV > 0 ? adjV : m.amount >= 0 ? parseNum(r[m.amount]) : 0, pre_check: g(m.pre), date_completed: g(m.date),
-              payroll_done: /^d/i.test(payTxt) || (rowGreen && payTxt === ""), received: /^y/i.test(recvTxt) || (rowGreen && recvTxt === ""),
+              payroll_done: /^d/i.test(payTxt) || (rowGreen && payTxt === ""), received: /^(?:y|(?:paid|rec[ie]+ved)(?:\s+(?:on\s+)?\d{1,2}[/.-]\d[\d/.-]*)?[.!]?$)/i.test(recvTxt) || (rowGreen && recvTxt === ""),
               canceled: redRows.has(sheetRow) || /cancel|void/i.test(g(m.status) || rowText), labor_hours: m.hours >= 0 ? parseNum(r[m.hours]) : 0, assigned_to: null,
             };
           })
@@ -942,6 +993,11 @@ export default function Releases() {
           if (pending.greenOnlyPayroll && keeper.payroll_done && !(patch as Record<string, unknown>).payroll_done) {
             delete (patch as Record<string, unknown>).payroll_done;
           }
+          // blank cells here are silent too: the day, the work order number and the place are written on the POs tab as well
+          for (const key of ["date_completed", "ticket", "location", "buildings"] as const) {
+            if (!String((patch as Record<string, unknown>)[key] ?? "").trim()) { if ((keeper[key] || "").trim()) delete (patch as Record<string, unknown>)[key]; }
+            else keeper[key] = String((patch as Record<string, unknown>)[key]);
+          }
           toUpdate.push({ id: keeper.id, patch });
         } else toInsert.push(it);
       }
@@ -965,12 +1021,17 @@ export default function Releases() {
       // sort out everything that ISN'T a keeper:
       //  - a copy of a matched number → rescue its photos onto the original, then remove
       //  - not in the sheet but RECEIVED → left completely alone (paid history is sacred)
+      //  - not in the sheet but kept as a PO (its work order, its words, a signed copy) → stays
       //  - not in the sheet, not received → removed (canceled if payroll hours block it)
       const keepIds = new Set<string>([...keeperByNum.values()].map((r) => r.id));
       const removeIds: string[] = [];
       const attachPatches: { id: string; attachments: { name: string; path: string }[] }[] = [];
-      let keptReceived = 0;
+      let keptReceived = 0, keptPos = 0;
+      const wordPatches = new Map<string, Record<string, unknown>>();
       const copyPairs: { copyId: string; keeperId: string }[] = [];
+      // a crew is going to it: it stays, whether the sheet has it or not
+      const { data: going } = await sb().from("schedule_days").select("release_id").not("release_id", "is", null).gte("day", localISO());
+      const crewOn = new Set(((going || []) as { release_id: string }[]).map((x) => x.release_id));
       for (const r of existing) {
         if (keepIds.has(r.id)) continue;
         const k = relKey(r.rel_number);
@@ -988,29 +1049,30 @@ export default function Releases() {
             if (prior) prior.attachments = keeper.attachments;
             else attachPatches.push({ id: keeper.id, attachments: keeper.attachments });
           }
+          const words = wordsFrom({ ...keeper, ...wordPatches.get(keeper.id) } as Release, r);
+          if (words) wordPatches.set(keeper.id, { ...wordPatches.get(keeper.id), ...words });
           removeIds.push(r.id);
           copyPairs.push({ copyId: r.id, keeperId: keeper.id });
         } else if (r.received) {
           keptReceived += 1; // paid but missing from the sheet — never deleted
+        } else if (keptAsPo(r) || crewOn.has(r.id)) {
+          keptPos += 1; // a PO nobody has put on the sheet yet
         } else {
           removeIds.push(r.id);
         }
       }
+      // what doesn't land on the original keeps its copy here for the next time
+      let stayed = 0;
+      const stays = (copyId: string) => { const at = removeIds.indexOf(copyId); if (at >= 0) { removeIds.splice(at, 1); stayed += 1; } };
       // photos move with checked writes — an upsert here could silently fail
       for (let i = 0; i < attachPatches.length; i += 10) {
         const chunk = attachPatches.slice(i, i + 10);
-        const results = await Promise.all(chunk.map((pch) => sb().from("releases").update({ attachments: pch.attachments }).eq("id", pch.id)));
-        results.forEach((res, j) => {
-          if (res.error) {
-            // rescue failed — keep the copies pointing at this keeper so nothing is lost
-            const keeperId = chunk[j].id;
-            copyPairs.filter((cp) => cp.keeperId === keeperId).forEach((cp) => {
-              const at = removeIds.indexOf(cp.copyId);
-              if (at >= 0) removeIds.splice(at, 1);
-            });
-          }
-        });
+        const results = await Promise.all(chunk.map((pch) => landed(pch.id, { attachments: pch.attachments })));
+        // rescue failed — keep the copies pointing at this keeper so nothing is lost
+        results.forEach((ok, j) => { if (!ok) copyPairs.filter((cp) => cp.keeperId === chunk[j].id).forEach((cp) => stays(cp.copyId)); });
       }
+      for (const [id, words] of wordPatches) if (!(await landed(id, words))) copyPairs.filter((cp) => cp.keeperId === id).forEach((cp) => stays(cp.copyId));
+      for (const cp of copyPairs) if (removeIds.includes(cp.copyId) && !(await crewFollows(cp.copyId, cp.keeperId))) stays(cp.copyId);
       // line items live on the copies too — deleting a copy cascades its items
       // away, so they move to the original first (only when the original has none)
       if (copyPairs.length > 0) {
@@ -1026,7 +1088,8 @@ export default function Releases() {
           const { data: moved, error: mv } = await sb().from("release_items").update({ release_id: cp.keeperId }).eq("release_id", cp.copyId).select("id");
           // only count it as a donation when rows actually came back — a copy with
           // no items would otherwise close the door on the copy that has them
-          if (!mv && (moved || []).length > 0) hasItems.add(cp.keeperId);
+          if (mv) stays(cp.copyId);
+          else if ((moved || []).length > 0) hasItems.add(cp.keeperId);
         }
       }
       let removed = 0, kept = 0;
@@ -1054,7 +1117,7 @@ export default function Releases() {
       }
       setPending(null); setBusy(false);
       await loadContracts(); setActive(contract.id); await loadRows(contract.id);
-      setResult(`Imported into ${num}: ${updated} updated, ${added} added${removed ? `, ${removed} removed (including duplicate copies)` : ""}${keptReceived ? `, ${keptReceived} received release${keptReceived === 1 ? "" : "s"} left alone` : ""}${kept ? `, ${kept} moved to Canceled (payroll hours linked; restore from the Canceled list if needed)` : ""}.`);
+      setResult(`Imported into ${num}: ${updated} updated, ${added} added${removed ? `, ${removed} removed (including duplicate copies)` : ""}${keptReceived ? `, ${keptReceived} received release${keptReceived === 1 ? "" : "s"} left alone` : ""}${keptPos ? `, ${keptPos} PO${keptPos === 1 ? "" : "s"} not on the sheet kept` : ""}${stayed ? `, ${stayed} duplicate cop${stayed === 1 ? "y" : "ies"} left because the signal dropped (run Fix duplicates)` : ""}${kept ? `, ${kept} moved to Canceled (payroll hours linked; restore from the Canceled list if needed)` : ""}.`);
       return;
     }
     for (let i = 0; i < pending.items.length; i += 500) {
@@ -1076,6 +1139,27 @@ export default function Releases() {
   const relScore = (r: Release) =>
     (r.received ? 8 : 0) + (r.invoice_sent ? 4 : 0) + (r.payroll_done ? 2 : 0) + Math.min(1, (r.attachments || []).length);
 
+  // what was written on a copy, for the original to take over before the copy goes, where the original says nothing
+  // (NYCHA's ship-to standing in the address is nothing said); null when there is nothing
+  const wordsFrom = (keep: Release, gone: Release): Partial<Release> | null => {
+    const notes = mergeWords(keep.notes, gone.notes), out: Partial<Release> = {}, flat = (v?: string | null) => (v || "").replace(/\s+/g, " ").trim(), ship = flat(readWords(notes).shipTo);
+    if (notes !== (keep.notes || "")) out.notes = notes;
+    for (const k of ["date_completed", "ticket", "address", "buildings"] as const) {
+      const none = (v?: string | null) => !flat(v) || ((k === "address" || k === "buildings") && flat(v) === ship);
+      if (none(keep[k]) && !none(gone[k])) out[k] = gone[k];
+    }
+    return Object.keys(out).length ? out : null;
+  };
+  // a write a copy is deleted on the strength of: only a row that comes back says it landed
+  const landed = async (id: string, patch: Record<string, unknown>): Promise<boolean> => {
+    const { data, error } = await sb().from("releases").update(patch).eq("id", id).select("id");
+    return !error && (data || []).length > 0;
+  };
+  // a copy's crew days go with the original, or deleting the copy would take the crew off the schedule
+  const crewFollows = async (copyId: string, keeperId: string): Promise<boolean> => {
+    const { error } = await sb().from("schedule_days").update({ release_id: keeperId }).eq("release_id", copyId);
+    return !error || /does not exist|schema cache/i.test(error.message); // (a database from before the schedule has none)
+  };
   // core merge, shared by the button, the sheet import and the folder attach
   const mergeDuplicatesCore = async (cur: Contract, allContracts: Contract[]) => {
     const key = contractKey(cur.number);
@@ -1119,7 +1203,7 @@ export default function Releases() {
       groupsByNum.get(k)!.push(r);
     });
     const dupGroups = [...groupsByNum.values()].filter((g) => g.length > 1);
-    let merged = 0, blocked = 0, keptReceivedDupes = 0, gi = 0;
+    let merged = 0, blocked = 0, keptReceivedDupes = 0, stuck = 0, gi = 0;
     const goneIds = new Set<string>(); // rows deleted below — never patched afterwards
     for (const g of dupGroups) {
       gi += 1;
@@ -1132,22 +1216,23 @@ export default function Releases() {
         // a received copy is paid history — it is never merged away, and its
         // items/files stay exactly where they are
         if (dupe.received) { keptReceivedDupes += 1; continue; }
-        // the copy's paperwork moves to the original before the copy goes
-        if (!keeperHasItems) {
-          const { data: mvRows, error: mvErr } = await sb().from("release_items").update({ release_id: keep.id }).eq("release_id", dupe.id).select("id");
-          // an empty copy donates nothing — leave the door open for the next copy,
-          // otherwise its line items get deleted in the branch below
-          if (!mvErr && (mvRows || []).length > 0) keeperHasItems = true;
-        } else {
-          await sb().from("release_items").delete().eq("release_id", dupe.id).then(() => null, () => null);
-        }
+        // everything on the copy goes over first. What doesn't land keeps the copy here for the next run
         const mergedAtt = [
           ...(keep.attachments || []),
           ...((dupe.attachments || []).filter((a) => !(keep.attachments || []).some((b) => b.path === a.path))),
         ];
-        if (mergedAtt.length !== (keep.attachments || []).length) {
-          await sb().from("releases").update({ attachments: mergedAtt }).eq("id", keep.id);
-          keep.attachments = mergedAtt;
+        const over: Partial<Release> = { ...(wordsFrom(keep, dupe) || {}), ...(mergedAtt.length !== (keep.attachments || []).length ? { attachments: mergedAtt } : {}) };
+        if ((Object.keys(over).length > 0 && !(await landed(keep.id, over))) || !(await crewFollows(dupe.id, keep.id))) { stuck += 1; continue; }
+        Object.assign(keep, over);
+        // the copy's paperwork moves to the original before the copy goes
+        if (!keeperHasItems) {
+          const { data: mvRows, error: mvErr } = await sb().from("release_items").update({ release_id: keep.id }).eq("release_id", dupe.id).select("id");
+          if (mvErr) { stuck += 1; continue; }
+          // an empty copy donates nothing — leave the door open for the next copy,
+          // otherwise its line items get deleted in the branch below
+          if ((mvRows || []).length > 0) keeperHasItems = true;
+        } else {
+          await sb().from("release_items").delete().eq("release_id", dupe.id).then(() => null, () => null);
         }
         const { error } = await sb().from("releases").delete().eq("id", dupe.id);
         if (error) { await sb().from("releases").update({ canceled: true }).eq("id", dupe.id); blocked += 1; }
@@ -1169,6 +1254,8 @@ export default function Releases() {
       const seen = new Map<string, { name: string; path: string }>();
       const keepList: { name: string; path: string }[] = [];
       for (const a of atts) {
+        // NYCHA's signature is never a copy of anything, nor is the portal's own work order (the signed scan of it often has the same name)
+        if (a.path.includes(SIGNED_FOLDER) || a.path.includes(PAPER_FOLDER)) { keepList.push(a); continue; }
         const base = a.name.replace(/ \((\d+)\)(\.[^.]+)$/i, "$2").toLowerCase();
         const prior = seen.get(base);
         if (!prior) { seen.set(base, a); keepList.push(a); continue; }
@@ -1204,7 +1291,7 @@ export default function Releases() {
       await sb().storage.from("docs").remove(removable.slice(i, i + 100)).then(() => null, () => null);
     }
     setFolderProgress("");
-    return { merged, blocked, keptReceivedDupes, contractsMerged, attCopies, dupGroups: dupGroups.length, keeperContractId: keeperContract.id };
+    return { merged, blocked, keptReceivedDupes, stuck, contractsMerged, attCopies, dupGroups: dupGroups.length, keeperContractId: keeperContract.id };
   };
 
   // every contract in one go — for when duplicates are spread across the board
@@ -1214,22 +1301,22 @@ export default function Releases() {
     )) return;
     setBusy(true);
     const doneKeys = new Set<string>();
-    let merged = 0, contractsMerged = 0, blocked = 0, attCopies = 0, keptRecv = 0;
+    let merged = 0, contractsMerged = 0, blocked = 0, attCopies = 0, keptRecv = 0, stuck = 0;
     for (const c of contracts) {
       const key = contractKey(c.number);
       if (!key || doneKeys.has(key)) continue;
       doneKeys.add(key);
       setFolderProgress(`Checking contract ${key}…`);
       const res = await mergeDuplicatesCore(c, contracts).catch(() => null);
-      if (res) { merged += res.merged; contractsMerged += res.contractsMerged; blocked += res.blocked; attCopies += res.attCopies; keptRecv += res.keptReceivedDupes; }
+      if (res) { merged += res.merged; contractsMerged += res.contractsMerged; blocked += res.blocked; attCopies += res.attCopies; keptRecv += res.keptReceivedDupes; stuck += res.stuck; }
     }
     setFolderProgress(""); setBusy(false);
     await loadContracts();
     if (active) await loadRows(active);
     setResult(
-      merged + contractsMerged + attCopies === 0
+      merged + contractsMerged + attCopies + stuck === 0
         ? "No duplicates found anywhere. Everything is clean."
-        : `All contracts cleaned: ${merged} duplicate release${merged === 1 ? "" : "s"} merged away${contractsMerged ? `, ${contractsMerged} twin contract${contractsMerged === 1 ? "" : "s"} merged` : ""}${attCopies ? `, ${attCopies} duplicate file cop${attCopies === 1 ? "y" : "ies"} removed` : ""}${blocked ? `, ${blocked} moved to Canceled (payroll linked)` : ""}${keptRecv ? `, ${keptRecv} received duplicate${keptRecv === 1 ? "" : "s"} left alone` : ""}.`
+        : `All contracts cleaned: ${merged} duplicate release${merged === 1 ? "" : "s"} merged away${contractsMerged ? `, ${contractsMerged} twin contract${contractsMerged === 1 ? "" : "s"} merged` : ""}${attCopies ? `, ${attCopies} duplicate file cop${attCopies === 1 ? "y" : "ies"} removed` : ""}${blocked ? `, ${blocked} moved to Canceled (payroll linked)` : ""}${keptRecv ? `, ${keptRecv} received duplicate${keptRecv === 1 ? "" : "s"} left alone` : ""}${stuck ? `. ${stuck} stayed because the signal dropped, run it again` : ""}.`
     );
   };
 
@@ -1250,7 +1337,7 @@ export default function Releases() {
     setResult(
       res.dupGroups === 0 && res.contractsMerged === 0
         ? "No duplicates found. This contract is clean."
-        : `Done: ${res.merged} duplicate release${res.merged === 1 ? "" : "s"} merged away${res.contractsMerged ? `, ${res.contractsMerged} twin contract${res.contractsMerged === 1 ? "" : "s"} merged` : ""}${res.attCopies ? `, ${res.attCopies} duplicate file cop${res.attCopies === 1 ? "y" : "ies"} removed` : ""}${res.blocked ? `, ${res.blocked} moved to Canceled (payroll hours linked)` : ""}${res.keptReceivedDupes ? `, ${res.keptReceivedDupes} received duplicate${res.keptReceivedDupes === 1 ? "" : "s"} left alone` : ""}. Totals are back to the real numbers.`
+        : `Done: ${res.merged} duplicate release${res.merged === 1 ? "" : "s"} merged away${res.contractsMerged ? `, ${res.contractsMerged} twin contract${res.contractsMerged === 1 ? "" : "s"} merged` : ""}${res.attCopies ? `, ${res.attCopies} duplicate file cop${res.attCopies === 1 ? "y" : "ies"} removed` : ""}${res.blocked ? `, ${res.blocked} moved to Canceled (payroll hours linked)` : ""}${res.keptReceivedDupes ? `, ${res.keptReceivedDupes} received duplicate${res.keptReceivedDupes === 1 ? "" : "s"} left alone` : ""}${res.stuck ? `, ${res.stuck} stayed because the signal dropped (run it again)` : ""}. Totals are back to the real numbers.`
     );
   };
 
@@ -1547,7 +1634,7 @@ export default function Releases() {
     // line items are read out of the same PDFs so the SOS and invoice are ready —
     // but never for a release that's already been paid, and never over line items
     // that are already there (someone may have edited them by hand)
-    let sosMade = 0, skipPaid = 0, skipHave = 0, noItems = 0;
+    let sosMade = 0, nychas = 0, skipPaid = 0, skipHave = 0, noItems = 0;
     const pdfjs = pdfjsEarly;
     // two reads the loop used to make PER RELEASE come down in a few batched
     // requests up front — a 200-release folder saves ~400 round trips
@@ -1574,7 +1661,7 @@ export default function Releases() {
     }));
     for (const [relId, group] of byRel) {
       // a fresh release PDF for a canceled row means the release is live again
-      const relRow = madeRels.get(relId) || folderPlan.rels.find((x) => x.id === relId) || rows.find((x) => x.id === relId);
+      const relRow = madeRels.get(relId) || folderPlan.rels.find((x) => x.id === relId) || rows.find((x) => x.id === relId), wasCanceled = !!relRow?.canceled;
       if (relRow?.canceled) {
         const { error: unc } = await sb().from("releases").update({ canceled: false }).eq("id", relId);
         if (!unc) { relRow.canceled = false; setRows((prev) => prev.map((x) => (x.id === relId ? { ...x, canceled: false } : x))); }
@@ -1626,8 +1713,16 @@ export default function Releases() {
       if (rel.received) { skipPaid += 1; continue; }        // already paid — leave it as it was
       // line items already on file (possibly hand-edited) are never overwritten —
       // checked against the database because these releases can span contracts
-      if (hasItems.has(relId)) { skipHave += 1; continue; }
+      // (a PO made from our own proposal holds that one's lines until NYCHA's PDF comes, and this is it)
       let filled = false;
+      for (const item of linesOf(rel) ? group : []) {
+        if (filled || !/\.pdf$/i.test(item.file.name)) continue;
+        setFolderProgress(`Reading line items · ${item.name}`);
+        const got = await import("@/lib/nychaIntake").then((m) => m.intakeReleasePdf(item.file, wasCanceled ? relRow?.rel_number || "" : "")).catch(() => []);
+        filled = got.some((x) => x.kind === "updated" && x.id === relId);
+      }
+      if (filled) { sosMade += 1; nychas += 1; continue; }
+      if (hasItems.has(relId)) { skipHave += 1; continue; }
       for (const item of group) {
         if (!/\.pdf$/i.test(item.file.name)) continue;
         setFolderProgress(`Reading line items · ${item.name}`);
@@ -1687,6 +1782,7 @@ export default function Releases() {
       + (autoMerged ? ` · ${autoMerged} duplicate${autoMerged === 1 ? "" : "s"} merged away` : "")
       + (madeFailed.length ? ` · ${madeFailed.length} couldn't be created` : "")
       + (sosMade ? ` · SOS form and invoice ready on ${sosMade}` : "")
+      + (nychas ? ` · ${nychas} had our own walk sheet's lines and ${nychas === 1 ? "has" : "have"} NYCHA's lines and total now` : "")
       + (alreadyAttached ? ` · ${alreadyAttached} already attached before, skipped` : "")
       + (recvFilesSkipped ? ` · ${recvFilesSkipped} file${recvFilesSkipped === 1 ? "" : "s"} for received releases left alone` : "")
       + (skipPaid ? ` · ${skipPaid} already paid, left alone` : "")
@@ -1700,7 +1796,7 @@ export default function Releases() {
   const importPdfBatch = async (files: File[]) => {
     setBusy(true);
     setProgress(`Reading ${files.length} PDFs…`);
-    const done: string[] = []; const failedFiles: string[] = [];
+    const done: string[] = [], failedFiles: string[] = [], matched: string[] = []; // (matched: whose proposal was found by itself)
     let skippedRecv = 0;
     const cCache = new Map<string, Contract>();
     contracts.forEach((c) => cCache.set(c.number, c));
@@ -1740,8 +1836,8 @@ export default function Releases() {
             if ((existing[0] as { received?: boolean }).received) { skippedRecv += 1; continue; }
             relId = (existing[0] as { id: string }).id;
             const patch: Record<string, unknown> = {
-              amount: parsed.total, labor_hours: parsed.laborHours, labor_breakdown: breakdown,
-              ticket: parsed.workOrders[0] || "", location: parsed.development,
+              amount: parsed.total, labor_hours: parsed.laborHours, labor_breakdown: breakdown, location: parsed.development,
+              ...(parsed.workOrders[0] ? { ticket: parsed.workOrders[0] } : {}), // a PDF without one leaves the one that was typed
             };
             let { error } = await sb().from("releases").update(patch).eq("id", relId);
             if (error && /column|schema cache/i.test(error.message)) ({ error } = await sb().from("releases").update(stripNew(patch)).eq("id", relId));
@@ -1770,6 +1866,8 @@ export default function Releases() {
             await sb().from("releases").update({ attachments: [...prev, { name: file.name, path }] }).eq("id", relId);
           }
           done.push(parsed.rel);
+          const po = await poSide().then((m) => m.settlePo(relId, { ordered: isoOf(parsed.orderDate), shipTo: parsed.street, person: parsed.person, onlyIfNone: true, ...(parsed.items.length ? { lines: "nycha" as const, rev: parsed.rev } : {}) })).catch(() => null);
+          if (po?.matched) matched.push(`${parsed.rel} with ${po.proposal}`); // its proposal and its work order (POs tab); it never fails the import
         } catch { failedFiles.push(file.name); }
       }
     } catch { /* pdfjs failed to load */ }
@@ -1778,7 +1876,7 @@ export default function Releases() {
     await loadContracts();
     const target = used.size === 1 ? [...used][0] : active;
     if (target) { setActive(target); loadRows(target); }
-    setResult(`${done.length} release${done.length === 1 ? "" : "s"} added${done.length ? ` (${done.slice(0, 10).join(", ")})` : ""}${failedFiles.length ? ` · ${failedFiles.length} failed` : ""}${skippedRecv ? ` · ${skippedRecv} already received, left alone` : ""}. SOS form is ready on each row.`);
+    setResult(`${done.length} release${done.length === 1 ? "" : "s"} added${done.length ? ` (${done.slice(0, 10).join(", ")})` : ""}${failedFiles.length ? ` · ${failedFiles.length} failed` : ""}${skippedRecv ? ` · ${skippedRecv} already received, left alone` : ""}. SOS form is ready on each row.${matched.length ? ` Matched by their lines and totals: ${matched.slice(0, 10).join(", ")}${matched.length > 10 ? ` and ${matched.length - 10} more` : ""}.` : ""}`);
   };
 
   // ---------- release PDF import ----------
@@ -1810,7 +1908,7 @@ export default function Releases() {
           .filter((it) => it.uom === "HOUR")
           .map((it) => ({ cls: it.description.replace(/,?\s*Regular Hours/i, "").trim(), hours: it.qty }));
         setPdfPending({
-          contract: parsed.contract, rel: parsed.rel, date: parsed.orderDate,
+          contract: parsed.contract, rel: parsed.rel, date: parsed.orderDate, shipTo: parsed.street, person: parsed.person, rev: parsed.rev,
           location: parsed.development, address: parsed.street, ticket: parsed.workOrders[0] || "",
           amount: parsed.total, hours: parsed.laborHours, items: parsed.items,
           breakdown, propNote: "", pdfFile: file,
@@ -1894,9 +1992,10 @@ export default function Releases() {
     if (prior) {
       const patch: Record<string, unknown> = {
         amount: pdfPending.amount, labor_hours: pdfPending.hours,
-        labor_breakdown: pdfPending.breakdown, ticket: pdfPending.ticket, location: pdfPending.location,
+        labor_breakdown: pdfPending.breakdown, location: pdfPending.location, ...(pdfPending.ticket ? { ticket: pdfPending.ticket } : {}),
       };
-      if (pdfPending.address) { patch.address = pdfPending.address; patch.buildings = pdfPending.address; }
+      // (NYCHA's ship-to is the development's office: it doesn't take the place of where the work is, once somebody said)
+      if (pdfPending.address && !(pdfPending.address === pdfPending.shipTo && (prior.address || "").trim())) { patch.address = pdfPending.address; patch.buildings = pdfPending.address; }
       let { error } = await sb().from("releases").update(patch).eq("id", prior.id);
       if (error && /column|schema cache/i.test(error.message)) {
         ({ error } = await sb().from("releases").update(stripNew(patch)).eq("id", prior.id));
@@ -1943,6 +2042,8 @@ export default function Releases() {
     setPdfPending(null); setBusy(false);
     await loadContracts(); setActive(contract.id); await loadRows(contract.id);
     flash(`Release ${saved.rel} ${updated ? "updated" : "added"} · ${saved.items.length} line item${saved.items.length === 1 ? "" : "s"}`);
+    const settled = poSide().then((m) => m.settlePo(relId, { ordered: isoOf(saved.date), shipTo: saved.shipTo, person: saved.person, onlyIfNone: true, ...(saved.items.length ? { lines: "nycha" as const, rev: saved.rev } : {}) })).catch(() => null); // it is a PO too: its proposal is found and its work order made (POs tab), behind everything here
+    const soon = Promise.race([settled, new Promise<null>((done) => setTimeout(() => done(null), 6000))]); // (said at the end, if it is there by then)
     // the invoice package rides along automatically: invoice + affidavit +
     // REP + hiring summary + equal opportunity report, ready to send
     if (saved.items.length > 0) {
@@ -1965,12 +2066,12 @@ export default function Releases() {
         // its invoice just went out the door — date the release as invoiced
         await sb().from("releases").update({ invoice_sent: localISO() }).eq("id", relId).then(() => loadRows(contract.id));
         setProgress("");
-        setResult(`Release ${saved.rel} saved. Its invoice package downloaded as one PDF: the invoice and 4 documents.`);
+        setResult(`Release ${saved.rel} saved. Its invoice package downloaded as one PDF: the invoice and 4 documents.${poSaid(await soon)}`);
       } catch {
         setProgress("");
-        setResult(`Release ${saved.rel} saved. The package couldn't be built right now; open Invoice Package and use Invoice package (PDF) from the row's menu.`);
+        setResult(`Release ${saved.rel} saved. The package couldn't be built right now; open Invoice Package and use Invoice package (PDF) from the row's menu.${poSaid(await soon)}`);
       }
-    }
+    } else { const said = poSaid(await soon); if (said) setResult(`Release ${saved.rel} saved.${said}`); }
   };
 
   // the Rename dialog's Save: a blank name goes back to the number
@@ -2233,7 +2334,7 @@ export default function Releases() {
           <div className="mb-2 font-mono text-[12px] text-inksoft">
             Total {fmt(pending.items.reduce((s, i) => s + i.amount, 0))} · {pending.items.filter((i) => i.canceled).length} canceled{(pending.greenDone || 0) > 0 ? ` · ${pending.greenDone} marked done by green highlight` : ""}
           </div>
-          <div className="mb-3 text-[12px] text-inksoft">Releases already here are updated. Releases not on this sheet are removed (paid ones are kept).</div>
+          <div className="mb-3 text-[12px] text-inksoft">Releases already here are updated. Releases not on this sheet are removed. Paid ones stay, and so do POs with a work order or anything written on them.</div>
           <div className="flex flex-wrap gap-2">
             <button type="submit" className={`btn btn-primary${busy ? " btn-busy" : ""}`} aria-busy={busy || undefined} disabled={busy || !pending.guess.trim()}>Import</button>
             <button type="button" className="btn btn-ghost" onClick={() => setPending(null)}>Cancel</button>
@@ -2482,6 +2583,7 @@ export default function Releases() {
                 </div>
                 <RowActions items={[
                   { label: att > 0 ? `Documents · ${att}` : "Documents", onSelect: () => setAttachRel(r) },
+                  { label: "Open its PO", hidden: r.canceled || readOnly, title: "Its work, proposal and work order", href: `/pos?po=${r.id}` },
                   { label: "Line items", hidden: r.canceled || readOnly, title: "Edit this release's line items", onSelect: () => openItems(r) },
                   { label: "Invoice", hidden: r.canceled || !sosReady.has(r.id), title: "Make the NYCHA invoice", onSelect: () => genInvoice(r) },
                   { label: "SOS form", hidden: r.canceled || !sosReady.has(r.id), title: "Make the Statement of Services form", onSelect: () => genSOS(r) },
@@ -2588,7 +2690,10 @@ export default function Releases() {
             primary={<button type="button" className="btn btn-primary" onClick={async () => {
               const fname = askFileName(`${sosEdit.fileBase}.pdf`);
               if (!fname) return;
-              try { await downloadSosPdf(d, fname); flash("SOS form downloaded, ready to sign and send"); }
+              try {
+                await downloadSosPdf(formSafe(d), fname); flash("SOS form downloaded, ready to sign and send");
+                if (!readOnly) void poSide().then((m) => m.saveWords(sosEdit.relId, (now) => (now.sos ? {} : { sos: localISO() }))).catch(() => null); // the POs tab counts the days NYCHA has had it, from the first one
+              }
               catch { flash("Couldn't build the form. Check your signal and try again"); }
             }}>⬇ SOS form (PDF)</button>}
             secondary={<button type="button" className="btn btn-ghost" onClick={() => setSosEdit(null)}>Cancel</button>}>
@@ -2624,7 +2729,7 @@ export default function Releases() {
             secondary={<button type="button" className="btn btn-ghost" onClick={() => { setItemsRel(null); setRelItems(null); }}>Cancel</button>}>
             <div className="mb-3 text-[13px] text-inksoft">
               {itemsRel.location ? `${itemsRel.location} · ` : ""}these lines feed the SOS form and the invoice.
-              {stageData.walks.has(String(itemsRel.rel_number).trim()) ? " A walk sheet is linked to this release; its quantities are what the documents use." : ""}
+              {stageData.bills.has(relKeyOf(itemsRel.rel_number)) ? " A walk sheet is linked to this release; its quantities are what the documents use." : ""}
             </div>
             {relItems === null ? (
               <div aria-busy="true">

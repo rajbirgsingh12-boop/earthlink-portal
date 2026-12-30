@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import ActionMenu, { type ActionItem } from "./ActionMenu";
+import Caps from "./Caps";
 
 // Every page opens the same way: the title on the left, at most one primary
 // action and one overflow menu on the right. The eye always knows where to go.
@@ -30,7 +31,7 @@ export default function PageHeader({ title, sub, primary, menu, menuLabel = "⋯
           : <button type="button" className="btn btn-ghost shrink-0" onClick={back.onClick}>{backLabel}</button>)}
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-            <h1 className="font-display text-2xl font-bold uppercase leading-tight">{title}</h1>
+            <h1 className="font-display text-2xl font-bold uppercase leading-tight"><Caps words={title} /></h1>
             {stamp}
           </div>
           {sub && <div className="text-[12px] text-inksoft">{sub}</div>}

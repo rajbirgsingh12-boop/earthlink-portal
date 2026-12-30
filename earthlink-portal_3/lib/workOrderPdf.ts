@@ -58,13 +58,13 @@ export const BLANK_WORK_ORDER: WorkOrder = {
 // A phone turns a typed "--" into a long dash. Our papers print the plain
 // hyphen, so every long dash that comes in goes out as one.
 const plainDash = (s: string) => s.replace(/[\u2013\u2014]/g, "-");
-// one line, as Helvetica can print it
-const oneLine = (s: string) => plainDash(pdfSafeText(s || "")).replace(/ {2,}/g, " ").trim();
+// one line, as Helvetica can print it (this and the measuring below are also what the NYCHA paper, lib/nychaWorkOrderPdf, is set with)
+export const oneLine = (s: string) => plainDash(pdfSafeText(s || "")).replace(/ {2,}/g, " ").trim();
 // several lines: pdfSafeText makes a line break a space, so each line goes
 // through on its own and the breaks that were typed stay where they were. A
 // run of empty lines (a phone's stray returns) closes to one: it would only
 // take room from the words
-const manyLines = (s: string) =>
+export const manyLines = (s: string) =>
   (s || "").split(/\r\n|\r|\n/).map((ln) => plainDash(pdfSafeText(ln)).replace(/\s+$/, "")).join("\n").replace(/\n{3,}/g, "\n\n").replace(/^\n+|\n+$/g, "");
 // the PO number by itself: it is sometimes typed with "PO#" on the front, and
 // the box it goes in already says PO NUMBER
@@ -111,7 +111,7 @@ const EASY = 7;
 // than the box can't be broken, so that size doesn't fit at all.
 const IN = 4, TEXT_W = W - 2 * IN;
 // the lines themselves, or null when a word is wider than the box at that size
-const linesOf = (font: PDFFont, v: string, size: number): string[] | null => {
+export const linesOf = (font: PDFFont, v: string, size: number): string[] | null => {
   const out: string[] = [];
   for (const para of v.split("\n")) {
     let rest: string | undefined = para;
@@ -143,7 +143,8 @@ const lineCount = (font: PDFFont, v: string, size: number): number => linesOf(fo
 // texts, so each text is measured once a size per work order (the store is
 // emptied when the PDF is done).
 const measured = new Map<string, number>();
-const needs = (font: PDFFont, v: string, size: number) => {
+export const forgetMeasured = () => measured.clear();
+export const needs = (font: PDFFont, v: string, size: number) => {
   if (!v) return 0;
   const key = `${font.name} ${size} ${v}`;
   const known = measured.get(key);
@@ -162,7 +163,7 @@ const SIZES: number[] = [];
 for (let s = 100; s >= 30; s -= 5) SIZES.push(s / 10);
 for (let s = 275; s >= 100; s -= 25) SIZES.push(s / 100);
 for (let s = 9; s >= 2; s -= 1) SIZES.push(s / 10);
-const SMALLEST = SIZES[SIZES.length - 1];
+export const SMALLEST = SIZES[SIZES.length - 1];
 // The largest of those sizes that `fits`, or 0 when not even the smallest
 // does (so a box that can't hold its writing always ranks below one that
 // can). Writing only gets easier to fit as it gets smaller, so the size is
@@ -179,7 +180,7 @@ const largest = (fits: (size: number) => boolean): number => {
   return SIZES[hi];
 };
 // the largest size a box of this height holds all of its writing at, or 0
-const fitBox = (font: PDFFont, v: string, height: number) => largest((size) => needs(font, v, size) <= height);
+export const fitBox = (font: PDFFont, v: string, height: number) => largest((size) => needs(font, v, size) <= height);
 // the largest size a text's longest word fits the width at (a long web
 // address can't be broken): no amount of height prints it any larger
 const widest = (font: PDFFont, v: string) => largest((size) => needs(font, v, size) < Infinity);

@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { oneTap } from "@/lib/secondTap";
 
 // One flash per page, in one place. The hook keeps the message and its timer;
 // the component draws it. A message stays up long enough to be read (2.5s to
@@ -42,10 +43,10 @@ export function Toast({ msg, progress, action, onDismiss }: {
   useEffect(() => { setHidden(false); }, [text]);
   if (!text || hidden) return null;
   return (
-    <div role="status" aria-live="polite" className="toast" onClick={() => { setHidden(true); onDismiss?.(); }}>
+    <div role="status" aria-live="polite" className="toast" onClick={() => { oneTap(); setHidden(true); onDismiss?.(); }}>
       {text}
       {action && !progress && (
-        <button type="button" className="btn-link ml-3 text-paper decoration-paper" onClick={(e) => { e.stopPropagation(); action.onClick(); }}>{action.label}</button>
+        <button type="button" className="btn-link ml-3 text-paper decoration-paper" onClick={(e) => { e.stopPropagation(); oneTap(); action.onClick(); }}>{action.label}</button>
       )}
     </div>
   );

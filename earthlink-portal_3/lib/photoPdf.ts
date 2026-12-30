@@ -44,12 +44,18 @@ export const photoPdfName = (j: PhotoJob) => {
 // accent Helvetica lacks falls back to its plain twin; what has none is left
 // out; any run of whitespace is a space.
 const SAFE = /^[\x20-\x7E\xA0-\xFF‘’‚“”„–—•€]$/;
+// The marks of its own a phone or Word puts in for plain ones: feet and inches
+// (5\u2032 6\u2033), a hyphen that doesn't break, a minus, an arrow, and the bar of a
+// fraction like \u215c. Left out, a measurement would say something else.
+const PLAIN: Record<string, string> = { "\u2032": "'", "\u2033": '"', "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2212": "-", "\u2192": "->", "\u2190": "<-", "\u2044": "/" };
 export function pdfSafeText(s: string): string {
   let out = "";
   for (const ch of s || "") {
     if (/\s/.test(ch)) { out += " "; continue; }
     if (SAFE.test(ch)) { out += ch; continue; }
-    for (const d of ch.normalize("NFKD")) if (SAFE.test(d)) out += d;
+    const plain = PLAIN[ch] || ch.normalize("NFKD");
+    if (plain.includes("\u2044") && /\d$/.test(out)) out += " "; // (5\u215c is 5 3/8, not 53/8)
+    for (const d of plain) { const p = PLAIN[d] || d; if (SAFE.test(p[0])) out += p; }
   }
   return out;
 }

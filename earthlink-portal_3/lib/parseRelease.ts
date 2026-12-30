@@ -20,8 +20,11 @@ export type ParsedRelease = {
   development: string; // first line of Ship To, e.g. "DANIEL WEBSTER"
   street: string; // the street under it, e.g. "370 Blake Avenue, Brooklyn, NY 11212" — "" when the block has none
   shipTo: string; // full ship-to blob for reference
+  person: string; // who it is delivered to, "Dana Cruz, dana.cruz@nycha.nyc.gov", or ""
   workOrders: string[];
   total: number;
+  whole: boolean; // the PDF has its total on it (it is on the last page), so no page is missing
+  rev: number; // which version of the PO it is, from its Revision box: 0 is the first
   laborHours: number;
   items: ReleaseItem[];
 };
@@ -56,17 +59,29 @@ export const streetOf = (shipTo: string): string => {
   return [titleCase(street), city ? titleCase(city) : ""].filter(Boolean).join(", ");
 };
 
+// "Deliver To: CRUZ, DANA (40) Dana.Cruz@nycha.nyc.gov", under every line,
+// the way a person writes it
+export const readPerson = (t: string): string => {
+  const m = t.match(/Deliver To:\s*([A-Z][A-Z.' -]{0,40}),\s*([A-Z][A-Z.' -]{0,40}?)\s*\([\d,.]+\)\s*([\w.+-]+@[\w-]+(?:\.[\w-]+)+)?/i);
+  if (!m) return "";
+  const cap = (s: string) => s.trim().toLowerCase().replace(/(^|[\s.'-])([a-z])/g, (_x, a: string, b: string) => a + b.toUpperCase());
+  return [`${cap(m[2])} ${cap(m[1])}`, (m[3] || "").toLowerCase()].filter(Boolean).join(", ");
+};
+
 export function parseReleasePdfText(rawText: string): ParsedRelease | null {
-  // normalize whitespace, strip repeating page furniture
+  // normalize whitespace, strip repeating page furniture (the page number
+  // stands in the middle of the heading, so it goes first)
   let t = rawText.replace(/\s+/g, " ");
+  t = t.replace(/Page \d+ of \d+/g, " ");
   t = t.replace(
     /NYCHA Blanket Release\s*[\d,\- ]+ Line Part Number \/ Description Quantity UOM Unit Price \(USD\) Amount \(USD\)/g,
     " "
   );
-  t = t.replace(/Page \d+ of \d+/g, " ");
+  t = t.replace(/NYCHA Blanket Release \d+-\d+, \d+(?= )/g, " ").replace(/\s+/g, " ");
 
   const hdr = t.match(/Contract\/PO Number\s*(\d+)-(\d+)/);
   const totalM = t.match(/Total:\s*\$?\s*([\d,]+\.\d{2})/);
+  const revM = t.match(/Contract\/PO Number\s*\d+-\d+\s+Revision\s+(\d{1,3})\b/);
   if (!hdr && !totalM) return null;
 
   const od = t.match(/Order Date\s*(\d{1,2})-([A-Z]{3})-(\d{4})/i);
@@ -167,8 +182,11 @@ export function parseReleasePdfText(rawText: string): ParsedRelease | null {
     development,
     street,
     shipTo,
+    person: readPerson(t),
     workOrders,
     total,
+    whole: !!totalM,
+    rev: revM ? Number(revM[1]) : 0,
     laborHours,
     items: list,
   };

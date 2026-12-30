@@ -10,4 +10,5 @@ export interface Release {
   attachments?: { name: string; path: string }[] | null;
   crew?: string[] | null; // employee ids assigned on the Schedule tab
   start_date?: string; finish_date?: string; // schedule dates
+  notes?: string | null; // the POs tab keeps the work, the items and the proposal here (lib/nychaPo.ts)
 }

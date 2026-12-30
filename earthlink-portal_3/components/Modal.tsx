@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import CardToolbar from "./CardToolbar";
+import { oneTap } from "@/lib/secondTap";
 import type { ActionItem } from "./ActionMenu";
 
 // A working dialog: title row with a 44px ✕, body, optional footer toolbar.
@@ -13,7 +14,7 @@ const OPEN: symbol[] = [];
 let held = 0;
 let pageOverflow = "";
 
-export default function Modal({ title, onClose, footer, children, wide = false, dismissOnBackdrop = true, dirty = false, primary, secondary, menu }: {
+export default function Modal({ title, onClose, footer, children, wide = false, dismissOnBackdrop = true, dirty = false, still = false, primary, secondary, menu }: {
   title: string;
   onClose: () => void;
   footer?: React.ReactNode; // a hand-built footer; without one, primary/secondary/menu draw the standard toolbar
@@ -21,6 +22,7 @@ export default function Modal({ title, onClose, footer, children, wide = false, 
   wide?: boolean;
   dismissOnBackdrop?: boolean; // a tap on the dark backdrop closes (the default); off for a dialog mid-work
   dirty?: boolean; // unsaved changes: backdrop, Escape and ✕ ask "Close without saving?" first
+  still?: boolean; // opened to be read first: no field is picked, so a phone's keyboard stays down
   primary?: React.ReactNode;
   secondary?: React.ReactNode;
   menu?: ActionItem[];
@@ -55,7 +57,7 @@ export default function Modal({ title, onClose, footer, children, wide = false, 
     // field, else the panel) and goes back where it was on close; the page
     // behind stops scrolling while the dialog is up
     if (!panel.current?.contains(document.activeElement)) {
-      const first = body.current?.querySelector<HTMLElement>("input:not([type=hidden]), select, textarea, button")
+      const first = still ? null : body.current?.querySelector<HTMLElement>("input:not([type=hidden]), select, textarea, button")
         || panel.current?.querySelector<HTMLElement>("input:not([type=hidden]), select, textarea, button:not([aria-label='Close'])");
       (first || panel.current)?.focus({ preventScroll: true });
     }
@@ -82,6 +84,9 @@ export default function Modal({ title, onClose, footer, children, wide = false, 
     f();
     return () => { vv.removeEventListener("resize", f); vv.removeEventListener("scroll", f); document.documentElement.style.setProperty("--kb", "0px"); };
   }, []);
+  // the second half of a double tap: not on the button that came up under the
+  // finger, and not on what was behind once it is closed
+  useEffect(() => { oneTap(); return oneTap; }, []);
   const toolbar = !footer && (primary || secondary || (menu && menu.length > 0));
   return (
     <div className="overlay sheet" onClick={(e) => { if (e.target === e.currentTarget && dismissOnBackdrop) tryClose(); }}>
